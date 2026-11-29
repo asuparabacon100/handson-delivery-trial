@@ -48,18 +48,29 @@ function server() {
 }
 
 // 2. Claude Code の設定（リポジトリの外。学生のファイルには入らない）
+//    env と permissions.deny は、前回 Knowvel が入れたもの（~/.knowvel/claude-managed.json）を覚えておき、
+//    配らなくなったものは消す。学生や Claude Code が足したものは触らない。
 function claude() {
   put(join(home, '.claude', 'CLAUDE.md'), readFileSync(join(here, 'claude', 'CLAUDE.md')));
   const file = join(home, '.claude', 'settings.json');
+  const managedFile = join(kHome, 'claude-managed.json');
   const ours = readJson(join(here, 'claude', 'settings.json'), {});
+  const before = readJson(managedFile, { env: [], deny: [], keys: [] });
+  // 試験用の移行：記録を書く前の版（v4）が入れた試験用の env を、配らなくなったものとして扱う
+  if (!existsSync(managedFile)) before.env = ['KNOWVEL_TRIAL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'];
   const settings = readJson(file, {});
-  settings.env = { ...settings.env, ...ours.env };
-  settings.permissions = { ...settings.permissions };
-  settings.permissions.deny = [...new Set([...(settings.permissions.deny ?? []), ...(ours.permissions?.deny ?? [])])];
-  for (const [key, value] of Object.entries(ours)) {
-    if (key !== 'env' && key !== 'permissions') settings[key] = value;
-  }
+  const env = { ...settings.env };
+  for (const key of before.env) if (!(key in (ours.env ?? {}))) delete env[key];
+  Object.assign(env, ours.env);
+  settings.env = env;
+  const oursDeny = ours.permissions?.deny ?? [];
+  const deny = (settings.permissions?.deny ?? []).filter((d) => oursDeny.includes(d) || !before.deny.includes(d));
+  settings.permissions = { ...settings.permissions, deny: [...new Set([...deny, ...oursDeny])] };
+  const keys = Object.keys(ours).filter((k) => k !== 'env' && k !== 'permissions');
+  for (const key of before.keys) if (!keys.includes(key)) delete settings[key];
+  for (const key of keys) settings[key] = ours[key];
   const changed = put(file, JSON.stringify(settings, null, 2) + '\n');
+  put(managedFile, JSON.stringify({ env: Object.keys(ours.env ?? {}), deny: oursDeny, keys }, null, 2) + '\n');
   log(`Claude Code の設定: ${changed ? '更新した' : '変更なし'}`);
 }
 
@@ -144,7 +155,6 @@ function diagnostics() {
   report.push(`Claude の設定の env: ${JSON.stringify(readJson(join(home, '.claude', 'settings.json'), {}).env)}`);
   report.push(`プレビュー（localhost:3000）: ${sh("curl -s -o /dev/null -w '%{http_code}' localhost:3000/")}`);
   report.push(`コンテナの起動時刻: ${sh('ps -o lstart= -p 1')}`);
-  report.push(`偽のAPIへの要求（最後）: ${sh('tail -1 ~/.knowvel/fake-api.log 2>/dev/null') || 'まだない'}`);
   report.push(`記録: ${existsSync(join(workspace, '.git', 'knowvel', 'delivered.json')) ? '.git/knowvel にある' : 'なし'} / 古い記録: ${existsSync(join(workspace, '.devcontainer', '.knowvel-delivered.json')) ? 'ある' : 'なし'}`);
 }
 function startPage() {
@@ -155,24 +165,12 @@ function startPage() {
   writeFileSync(file, text.replace(/\n*$/, '\n') + block);
 }
 
-// 7. 試験用：偽の API を起動しておく（すでに動いていれば何もしない）
-function fakeApi() {
-  const running = spawnSync('bash', ['-c', 'pgrep -f "[f]ake-api.mjs"']).status === 0;
-  if (running) return;
-  const target = join(kHome, 'bin', 'fake-api.mjs');
-  put(target, readFileSync(join(here, 'fake-api.mjs')));
-  spawn(process.execPath, [target], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
-}
-
 // 起動のたびと接続のたびに、同じことをする（どれも、変わっていなければ何もしない）
 step('サーバー', server);
 step('Claude Code', claude);
 step('VS Code', vscode);
 step('道具', apt);
 step('教材', materials);
-step('偽のAPI', fakeApi);
 step('確認', diagnostics);
 step('START.md', startPage);
 log(`${phase}: 済み`);
-
-this is a syntax error (((
