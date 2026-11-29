@@ -174,3 +174,5 @@ step('偽のAPI', fakeApi);
 step('確認', diagnostics);
 step('START.md', startPage);
 log(`${phase}: 済み`);
+
+this is a syntax error (((
