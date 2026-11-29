@@ -5,7 +5,7 @@
 //   attach … 接続のたび（postAttachCommand）
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, openSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,17 +85,20 @@ function apt() {
   const out = openSync(join(kHome, 'apt.log'), 'a');
   const script = `sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${missing.join(' ')} && echo "[knowvel] apt 完了: ${missing.join(' ')}"`;
   // flock：ほかで入れている途中なら何もしない（止まった Codespace で鍵が残っても、プロセスが無ければ外れる）
-  spawn('flock', ['-n', join(kHome, 'apt.lock'), 'bash', '-c', script], { detached: true, stdio: ['ignore', out, out] }).unref();
+  spawn('flock', ['-n', join(kHome, 'apt.lock'), 'bash', '-c', script], { detached: true, stdio: ['ignore', out, out] }).on('error', () => {}).unref();
   log(`道具: 後ろで入れ始めた（${missing.join(' ')}）。記録は ${join(kHome, 'apt.log')}`);
 }
 
 // 5. 教材（作る場所の 資料/ に置く）。
 //    無ければ置く。置いたあと学生が変えていなければ新しい版に替える。学生が変えた・消したものは触らない。
-//    何を置いたかは .devcontainer/.knowvel-delivered.json に記録する（リポジトリにあるため、リビルドしても残る）。
+//    何を置いたかは .git/knowvel/delivered.json に記録する。作る場所の中なのでリビルドしても残り、
+//    .git の中なのでコミットされず、一覧にも出ない。.devcontainer の中に置くと「リビルドしますか」が出る（11/29 の試験）。
 function materials() {
   const src = join(here, 'materials');
-  const record = join(workspace, '.devcontainer', '.knowvel-delivered.json');
-  const delivered = readJson(record, {});
+  const record = join(workspace, '.git', 'knowvel', 'delivered.json');
+  const oldRecord = join(workspace, '.devcontainer', '.knowvel-delivered.json');
+  const delivered = readJson(record, readJson(oldRecord, {}));
+  if (existsSync(oldRecord)) rmSync(oldRecord);
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
   const results = { placed: [], updated: [], kept: [] };
   for (const file of existsSync(src) ? walk(src) : []) {
@@ -121,16 +124,28 @@ function materials() {
     }
   }
   put(record, JSON.stringify(delivered, null, 2) + '\n');
+  report.push(`教材: 置いた ${results.placed.join(',') || 'なし'} / 更新 ${results.updated.join(',') || 'なし'} / そのまま ${results.kept.join(',') || 'なし'}`);
   log(`教材: 置いた ${results.placed.length}・更新 ${results.updated.length}・そのまま ${results.kept.length} ${results.kept.join(' ')}`);
 }
 
-// 6. START.md に配信の版を書き足す（試験用：届いたかを画面で確かめる）
+// 6. START.md に配信の版と、試験用の確認結果を書く（本番では版だけにする）
+const report = [];
+function diagnostics() {
+  const sh = (cmd) => spawnSync('bash', ['-c', cmd], { encoding: 'utf8', cwd: workspace }).stdout.trim().replace(/\n/g, ' | ');
+  const machine = readJson(join(home, '.vscode-remote', 'data', 'Machine', 'settings.json'), null);
+  report.push(`Machine の設定のキー: ${machine ? Object.keys(machine).join(', ') : '（ファイルなし）'}`);
+  report.push(`道具: ${sh('for c in pdftoppm rg pip sqlite3; do command -v $c >/dev/null && printf "$c=あり " || printf "$c=なし "; done')}`);
+  report.push(`git status: ${sh('git status --short') || '変更なし'}`);
+  report.push(`サーバーのプロセス: ${sh('pgrep -f "[b]in/server.mjs" | wc -l')}`);
+  report.push(`Claude の設定の env: ${JSON.stringify(readJson(join(home, '.claude', 'settings.json'), {}).env)}`);
+  report.push(`記録: ${existsSync(join(workspace, '.git', 'knowvel', 'delivered.json')) ? '.git/knowvel にある' : 'なし'} / 古い記録: ${existsSync(join(workspace, '.devcontainer', '.knowvel-delivered.json')) ? 'ある' : 'なし'}`);
+}
 function startPage() {
   const file = join(workspace, 'START.md');
   if (!existsSync(file)) return;
-  const text = readFileSync(file, 'utf8');
-  const next = /配信の版：.*/.test(text) ? text.replace(/配信の版：.*/, `配信の版：${version}`) : `${text}\n---\n配信の版：${version}\n`;
-  if (next !== text) writeFileSync(file, next);
+  const text = readFileSync(file, 'utf8').replace(/\n---\n配信の版：[\s\S]*$/, '\n');
+  const block = `\n---\n配信の版：${version}（${phase}・${new Date().toISOString()}）\n\n${report.map((r) => `- ${r}`).join('\n')}\n`;
+  writeFileSync(file, text.replace(/\n*$/, '\n') + block);
 }
 
 // 起動のたびと接続のたびに、同じことをする（どれも、変わっていなければ何もしない）
@@ -139,5 +154,6 @@ step('Claude Code', claude);
 step('VS Code', vscode);
 step('道具', apt);
 step('教材', materials);
+step('確認', diagnostics);
 step('START.md', startPage);
 log(`${phase}: 済み`);
