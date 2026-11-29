@@ -1,0 +1,142 @@
+// Knowvel が配るものを、学生の Codespace に反映する（テンプレートの .devcontainer/knowvel.mjs から呼ばれる）。
+// 何度実行しても同じ結果になるように書く。学生が作ったファイルは、消さない・上書きしない。
+//
+//   start  … 起動のたび（postStartCommand）
+//   attach … 接続のたび（postAttachCommand）
+import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, openSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const home = homedir();
+const workspace = process.env.KNOWVEL_WORKSPACE ?? process.cwd();
+const kHome = process.env.KNOWVEL_HOME ?? join(home, '.knowvel');
+const phase = process.argv[2] ?? 'start';
+const version = readFileSync(join(here, 'VERSION'), 'utf8').trim();
+const log = (msg) => console.log(`[knowvel ${version}] ${msg}`);
+
+const hash = (buf) => createHash('sha256').update(buf).digest('hex');
+const readJson = (file, fallback) => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+};
+/** 中身が違うときだけ書く（同じなら触らない。--watch の再起動を無駄に起こさない） */
+function put(file, content) {
+  mkdirSync(dirname(file), { recursive: true });
+  if (existsSync(file) && readFileSync(file).equals(Buffer.from(content))) return false;
+  writeFileSync(file, content);
+  return true;
+}
+function step(name, fn) {
+  try {
+    fn();
+  } catch (error) {
+    log(`${name}: 失敗（続ける）: ${error.message}`);
+  }
+}
+
+// 1. プレビューのサーバー
+function server() {
+  const changed = put(join(kHome, 'bin', 'server.mjs'), readFileSync(join(here, 'server.mjs')));
+  log(`サーバー: ${changed ? '更新した' : '変更なし'}`);
+}
+
+// 2. Claude Code の設定（リポジトリの外。学生のファイルには入らない）
+function claude() {
+  put(join(home, '.claude', 'CLAUDE.md'), readFileSync(join(here, 'claude', 'CLAUDE.md')));
+  const file = join(home, '.claude', 'settings.json');
+  const ours = readJson(join(here, 'claude', 'settings.json'), {});
+  const settings = readJson(file, {});
+  settings.env = { ...settings.env, ...ours.env };
+  settings.permissions = { ...settings.permissions };
+  settings.permissions.deny = [...new Set([...(settings.permissions.deny ?? []), ...(ours.permissions?.deny ?? [])])];
+  for (const [key, value] of Object.entries(ours)) {
+    if (key !== 'env' && key !== 'permissions') settings[key] = value;
+  }
+  const changed = put(file, JSON.stringify(settings, null, 2) + '\n');
+  log(`Claude Code の設定: ${changed ? '更新した' : '変更なし'}`);
+}
+
+// 3. VS Code の設定（Codespace の中の設定。devcontainer.json の customizations と同じ場所）
+function vscode() {
+  const file = join(home, '.vscode-remote', 'data', 'Machine', 'settings.json');
+  const ours = readJson(join(here, 'vscode-settings.json'), {});
+  const settings = readJson(file, {});
+  for (const [key, value] of Object.entries(ours)) {
+    settings[key] = value && typeof value === 'object' && !Array.isArray(value) ? { ...settings[key], ...value } : value;
+  }
+  const changed = put(file, JSON.stringify(settings, null, 2) + '\n');
+  log(`VS Code の設定: ${changed ? '更新した' : '変更なし'}（${file}）`);
+}
+
+// 4. 道具（apt）。足りないものだけを、起動を止めないように後ろで入れる
+function apt() {
+  const wanted = readFileSync(join(here, 'apt.txt'), 'utf8').split(/\s+/).filter(Boolean);
+  const missing = wanted.filter((p) => spawnSync('dpkg-query', ['-W', '-f=${Status}', p], { encoding: 'utf8' }).stdout !== 'install ok installed');
+  if (missing.length === 0) return log('道具: 変更なし');
+  const out = openSync(join(kHome, 'apt.log'), 'a');
+  const script = `sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${missing.join(' ')} && echo "[knowvel] apt 完了: ${missing.join(' ')}"`;
+  spawn('bash', ['-c', script], { detached: true, stdio: ['ignore', out, out] }).unref();
+  log(`道具: 後ろで入れ始めた（${missing.join(' ')}）。記録は ${join(kHome, 'apt.log')}`);
+}
+
+// 5. 教材（作る場所の 資料/ に置く）。
+//    無ければ置く。置いたあと学生が変えていなければ新しい版に替える。学生が変えた・消したものは触らない。
+//    何を置いたかは .devcontainer/.knowvel-delivered.json に記録する（リポジトリにあるため、リビルドしても残る）。
+function materials() {
+  const src = join(here, 'materials');
+  const record = join(workspace, '.devcontainer', '.knowvel-delivered.json');
+  const delivered = readJson(record, {});
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+  const results = { placed: [], updated: [], kept: [] };
+  for (const file of existsSync(src) ? walk(src) : []) {
+    const rel = relative(src, file);
+    const dest = join(workspace, '資料', rel);
+    const content = readFileSync(file);
+    const newHash = hash(content);
+    if (!existsSync(dest)) {
+      if (delivered[rel]) { results.kept.push(`${rel}（消されている）`); continue; }
+      put(dest, content);
+      delivered[rel] = newHash;
+      results.placed.push(rel);
+      continue;
+    }
+    const nowHash = hash(readFileSync(dest));
+    if (nowHash === newHash) { delivered[rel] = newHash; continue; }
+    if (delivered[rel] === nowHash) {
+      put(dest, content);
+      delivered[rel] = newHash;
+      results.updated.push(rel);
+    } else {
+      results.kept.push(`${rel}（学生が変えている）`);
+    }
+  }
+  put(record, JSON.stringify(delivered, null, 2) + '\n');
+  log(`教材: 置いた ${results.placed.length}・更新 ${results.updated.length}・そのまま ${results.kept.length} ${results.kept.join(' ')}`);
+}
+
+// 6. START.md に配信の版を書き足す（試験用：届いたかを画面で確かめる）
+function startPage() {
+  const file = join(workspace, 'START.md');
+  if (!existsSync(file)) return;
+  const text = readFileSync(file, 'utf8');
+  if (!text.includes('配信の版：')) appendFileSync(file, `\n---\n配信の版：${version}\n`);
+}
+
+if (phase === 'start') {
+  step('サーバー', server);
+  step('Claude Code', claude);
+  step('VS Code', vscode);
+  step('道具', apt);
+  step('教材', materials);
+  step('START.md', startPage);
+} else if (phase === 'attach') {
+  step('サーバー', server);
+  log('attach: 済み');
+}
