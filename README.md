@@ -1,10 +1,10 @@
 # handson-delivery-trial
 
-授業の Codespace に、Knowvel から設定・教材・サーバーを届けるための試験用リポジトリです。テンプレートの `.devcontainer/knowvel.mjs` が、このリポジトリを取り込み、`run.mjs` を実行します。
+授業の Codespace に、Knowvel から設定・教材・サーバーを届けるための試験用リポジトリです。テンプレートの `.devcontainer/knowvel.sh` が、起動・接続のたびにこのリポジトリを `~/.knowvel/src` に git で取ってきて、`run.mjs` を実行します。
 
 | ファイル | 届け先・扱い |
 | --- | --- |
-| `run.mjs` | 起動のたびに実行する処理。`node run.mjs selftest` は何もせず終わる |
+| `run.mjs` | 起動・接続のたびに実行する処理（`node run.mjs start` / `attach`） |
 | `server.mjs` | 作る場所の `.knowvel/server.mjs`（プレビューのサーバー）。毎回上書きしてコミット |
 | `claude/CLAUDE.md`・`claude/settings.json` | `~/.claude/` に毎回上書き |
 | `vscode-settings.json` | `.vscode/settings.json` に毎回上書き |

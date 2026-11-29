@@ -1,4 +1,4 @@
-// Knowvel が配るものを、学生の Codespace に反映する（テンプレートの .devcontainer/knowvel.mjs から呼ばれる）。
+// Knowvel が配るものを、学生の Codespace に反映する（テンプレートの .devcontainer/knowvel.sh から呼ばれる）。
 // 何度実行しても同じ結果になるように書く。
 //
 // 場所ごとの扱い：
@@ -7,7 +7,7 @@
 //     ~/.claude/CLAUDE.md         … claude/CLAUDE.md で上書き
 //     ~/.claude/settings.json     … claude/settings.json で上書き
 //     .vscode/settings.json       … vscode-settings.json で上書き
-//     .knowvel/server.mjs         … server.mjs で上書きして、コミットする（--watch で自動的に起動し直す）
+//     .knowvel/server.mjs         … server.mjs で上書きして、コミットする（接続時に node --watch で起動しているので、自動的に起動し直す）
 //     .git/info/exclude の中の Knowvel の区画 … git-exclude.txt で上書き（コミットしないものの一覧）
 //   作る場所の初期ファイル（starter/ にあるもの。基本は index.html だけ）
 //     ・Knowvel が配った版（starter.json の history か、今の版）と中身が同じなら、今の版に替える
@@ -17,7 +17,6 @@
 //     ・替えたら、そのファイルだけを自動でコミットする
 //   それ以外（学生が作ったファイル、美術館の資料など）には触らない。
 //
-//   node run.mjs selftest … 入口（knowvel.mjs）が新しい版を使ってよいかを確かめるときに呼ぶ
 //   node run.mjs start / attach … 起動のたび・接続のたび（同じことをする）
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -25,8 +24,6 @@ import { existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-if (process.argv[2] === 'selftest') process.exit(0);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const home = homedir();
