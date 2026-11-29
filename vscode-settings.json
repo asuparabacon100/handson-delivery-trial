@@ -1,3 +1,11 @@
 {
-  "files.exclude": { ".devcontainer": true, ".github": true, ".claude": true, ".vscode": true, ".gitignore": true, "scripts": true }
+  "files.exclude": {
+    ".devcontainer": true,
+    ".github": true,
+    ".claude": true,
+    ".vscode": true,
+    ".gitignore": true,
+    ".knowvel-state.json": true,
+    "scripts": true
+  }
 }

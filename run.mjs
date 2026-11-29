@@ -1,16 +1,31 @@
 // Knowvel が配るものを、学生の Codespace に反映する（テンプレートの .devcontainer/knowvel.mjs から呼ばれる）。
-// 何度実行しても同じ結果になるように書く。学生が作ったファイルは、消さない・上書きしない。
+// 何度実行しても同じ結果になるように書く。
 //
-//   start  … 起動のたび（postStartCommand）
-//   attach … 接続のたび（postAttachCommand）
+// 場所ごとの扱い：
+//   Knowvel の場所（毎回、配布元とまるごと同じにする）
+//     資料/                      … materials/ と完全に一致させる（無いファイルは消す）
+//     ~/.claude/CLAUDE.md         … claude/CLAUDE.md で上書き
+//     ~/.claude/settings.json     … claude/settings.json で上書き
+//     .vscode/settings.json       … vscode-settings.json で上書き
+//     ~/.knowvel/bin/server.mjs   … server.mjs で上書き（--watch で自動的に起動し直す）
+//     .git/info/exclude の中の Knowvel の区画 … git-exclude.txt で上書き（コミットしないものの一覧）
+//   作る場所の初期ファイル（starter/ にあるもの。基本は index.html だけ）
+//     ・Knowvel が配った版（starter.json の history か、今の版）と中身が同じなら、今の版に替える
+//     ・学生が変えていたら触らない
+//     ・starter.json の resetId が、まだこのリポジトリで済んでいない値なら、1回だけ強制的に今の版にする
+//       （先に今の中身をコミットして残す。済んだことは .knowvel-state.json に書いてコミットする）
+//     ・替えたら、そのファイルだけを自動でコミットする
+//   それ以外（学生が作ったファイル、美術館の資料など）には触らない。
+//
+//   node run.mjs selftest … 入口（knowvel.mjs）が新しい版を使ってよいかを確かめるときに呼ぶ
+//   node run.mjs start / attach … 起動のたび・接続のたび（同じことをする）
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, openSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// 入口（knowvel.mjs）が新しい版を使ってよいかを確かめるときに呼ぶ。import が通れば、何もせずに終わる。
 if (process.argv[2] === 'selftest') process.exit(0);
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,7 +34,12 @@ const workspace = process.env.KNOWVEL_WORKSPACE ?? process.cwd();
 const kHome = process.env.KNOWVEL_HOME ?? join(home, '.knowvel');
 const phase = process.argv[2] ?? 'start';
 const version = readFileSync(join(here, 'VERSION'), 'utf8').trim();
+const report = [];
 const log = (msg) => console.log(`[knowvel ${version}] ${msg}`);
+const note = (msg) => {
+  report.push(msg);
+  log(msg);
+};
 
 const hash = (buf) => createHash('sha256').update(buf).digest('hex');
 const readJson = (file, fallback) => {
@@ -29,137 +49,168 @@ const readJson = (file, fallback) => {
     return fallback;
   }
 };
-/** 中身が違うときだけ書く（同じなら触らない。--watch の再起動を無駄に起こさない） */
+/** 中身が違うときだけ書く（同じなら触らない。--watch の再起動や、ファイルの変更の通知を無駄に起こさない） */
 function put(file, content) {
   mkdirSync(dirname(file), { recursive: true });
-  if (existsSync(file) && readFileSync(file).equals(Buffer.from(content))) return false;
-  writeFileSync(file, content);
+  const buf = Buffer.from(content);
+  if (existsSync(file) && lstatSync(file).isFile() && readFileSync(file).equals(buf)) return false;
+  if (existsSync(file) && !lstatSync(file).isFile()) rmSync(file, { recursive: true, force: true });
+  writeFileSync(file, buf);
   return true;
 }
 function step(name, fn) {
   try {
     fn();
   } catch (error) {
-    log(`${name}: 失敗（続ける）: ${error.message}`);
+    note(`${name}: 失敗（続ける）: ${error.message}`);
   }
 }
+const git = (...args) =>
+  spawnSync('git', ['-c', 'user.name=Knowvel', '-c', 'user.email=knowvel@example.invalid', ...args], {
+    cwd: workspace,
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
 
-// 1. プレビューのサーバー
+// ---- Knowvel の場所 -------------------------------------------------------
+
 function server() {
   const changed = put(join(kHome, 'bin', 'server.mjs'), readFileSync(join(here, 'server.mjs')));
   log(`サーバー: ${changed ? '更新した' : '変更なし'}`);
 }
 
-// 2. Claude Code の設定（リポジトリの外。学生のファイルには入らない）
-//    env と permissions.deny は、前回 Knowvel が入れたもの（~/.knowvel/claude-managed.json）を覚えておき、
-//    配らなくなったものは消す。学生や Claude Code が足したものは触らない。
 function claude() {
-  put(join(home, '.claude', 'CLAUDE.md'), readFileSync(join(here, 'claude', 'CLAUDE.md')));
-  const file = join(home, '.claude', 'settings.json');
-  const managedFile = join(kHome, 'claude-managed.json');
-  const ours = readJson(join(here, 'claude', 'settings.json'), {});
-  const before = readJson(managedFile, { env: [], deny: [], keys: [] });
-  // 試験用の移行：記録を書く前の版（v4）が入れた試験用の env を、配らなくなったものとして扱う
-  if (!existsSync(managedFile)) before.env = ['KNOWVEL_TRIAL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'];
-  const settings = readJson(file, {});
-  const env = { ...settings.env };
-  for (const key of before.env) if (!(key in (ours.env ?? {}))) delete env[key];
-  Object.assign(env, ours.env);
-  settings.env = env;
-  const oursDeny = ours.permissions?.deny ?? [];
-  const deny = (settings.permissions?.deny ?? []).filter((d) => oursDeny.includes(d) || !before.deny.includes(d));
-  settings.permissions = { ...settings.permissions, deny: [...new Set([...deny, ...oursDeny])] };
-  const keys = Object.keys(ours).filter((k) => k !== 'env' && k !== 'permissions');
-  for (const key of before.keys) if (!keys.includes(key)) delete settings[key];
-  for (const key of keys) settings[key] = ours[key];
-  const changed = put(file, JSON.stringify(settings, null, 2) + '\n');
-  put(managedFile, JSON.stringify({ env: Object.keys(ours.env ?? {}), deny: oursDeny, keys }, null, 2) + '\n');
-  log(`Claude Code の設定: ${changed ? '更新した' : '変更なし'}`);
+  const a = put(join(home, '.claude', 'CLAUDE.md'), readFileSync(join(here, 'claude', 'CLAUDE.md')));
+  const b = put(join(home, '.claude', 'settings.json'), readFileSync(join(here, 'claude', 'settings.json')));
+  log(`Claude Code の設定: ${a || b ? '更新した' : '変更なし'}`);
 }
 
-// 3. VS Code の設定。作る場所の .vscode/settings.json（ワークスペースの設定）に足す。
-//    Codespace の中の設定（~/.vscode-remote/data/Machine/settings.json）には書かない。
-//    先に作ると、devcontainer.json の customizations の設定が書き込まれなくなるため（11/29 の試験で確認）。
 function vscode() {
-  const file = join(workspace, '.vscode', 'settings.json');
-  const ours = readJson(join(here, 'vscode-settings.json'), {});
-  const settings = readJson(file, {});
-  for (const [key, value] of Object.entries(ours)) {
-    settings[key] = value && typeof value === 'object' && !Array.isArray(value) ? { ...settings[key], ...value } : value;
-  }
-  const changed = put(file, JSON.stringify(settings, null, 2) + '\n');
+  const changed = put(join(workspace, '.vscode', 'settings.json'), readFileSync(join(here, 'vscode-settings.json')));
   log(`VS Code の設定: ${changed ? '更新した' : '変更なし'}`);
 }
 
-// 4. 道具（apt）。足りないものだけを、起動を止めないように後ろで入れる
+// .git/info/exclude（このリポジトリの中だけで効く、コミットしないものの一覧）の Knowvel の区画を書き直す
+function gitExclude() {
+  const file = join(workspace, '.git', 'info', 'exclude');
+  if (!existsSync(join(workspace, '.git'))) return;
+  const start = '# knowvel:start（この区画は Knowvel が毎回書き直す）';
+  const end = '# knowvel:end';
+  const ours = readFileSync(join(here, 'git-exclude.txt'), 'utf8').trim();
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const kept = text.replace(new RegExp(`\\n?${start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${end}\\n?`), '\n').replace(/\n+$/, '');
+  put(file, `${kept ? `${kept}\n` : ''}${start}\n${ours}\n${end}\n`);
+}
+
+// 資料/ を materials/ と完全に一致させる
+function materials() {
+  const src = join(here, 'materials');
+  const dest = join(workspace, '資料');
+  const counts = { written: 0, removed: 0 };
+  const sync = (s, d) => {
+    if (existsSync(d) && !lstatSync(d).isDirectory()) rmSync(d, { force: true });
+    mkdirSync(d, { recursive: true });
+    const want = new Map(readdirSync(s, { withFileTypes: true }).map((e) => [e.name, e]));
+    for (const name of readdirSync(d)) {
+      if (!want.has(name)) {
+        rmSync(join(d, name), { recursive: true, force: true });
+        counts.removed++;
+      }
+    }
+    for (const [name, entry] of want) {
+      if (entry.isDirectory()) sync(join(s, name), join(d, name));
+      else if (put(join(d, name), readFileSync(join(s, name)))) counts.written++;
+    }
+  };
+  if (existsSync(src)) sync(src, dest);
+  note(`資料: 書いた ${counts.written}・消した ${counts.removed}`);
+}
+
 function apt() {
   const wanted = readFileSync(join(here, 'apt.txt'), 'utf8').split(/\s+/).filter(Boolean);
   const missing = wanted.filter((p) => spawnSync('dpkg-query', ['-W', '-f=${Status}', p], { encoding: 'utf8' }).stdout !== 'install ok installed');
-  if (missing.length === 0) {
-    report.push('apt: 足りないものなし（入れていない）');
-    return log('道具: 変更なし');
-  }
-  report.push(`apt: 足りないので入れ始めた（${missing.join(' ')}）`);
+  if (missing.length === 0) return log('道具: 変更なし');
+  mkdirSync(kHome, { recursive: true });
   const out = openSync(join(kHome, 'apt.log'), 'a');
   const script = `sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${missing.join(' ')} && echo "[knowvel] apt 完了: ${missing.join(' ')}"`;
-  // flock：ほかで入れている途中なら何もしない（止まった Codespace で鍵が残っても、プロセスが無ければ外れる）
+  // flock：ほかで入れている途中なら何もしない
   spawn('flock', ['-n', join(kHome, 'apt.lock'), 'bash', '-c', script], { detached: true, stdio: ['ignore', out, out] }).on('error', () => {}).unref();
-  log(`道具: 後ろで入れ始めた（${missing.join(' ')}）。記録は ${join(kHome, 'apt.log')}`);
+  note(`道具: 後ろで入れ始めた（${missing.join(' ')}）`);
 }
 
-// 5. 教材（作る場所の 資料/ に置く）。
-//    無ければ置く。置いたあと学生が変えていなければ新しい版に替える。学生が変えた・消したものは触らない。
-//    何を置いたかは .git/knowvel/delivered.json に記録する。作る場所の中なのでリビルドしても残り、
-//    .git の中なのでコミットされず、一覧にも出ない。.devcontainer の中に置くと「リビルドしますか」が出る（11/29 の試験）。
-function materials() {
-  const src = join(here, 'materials');
-  const record = join(workspace, '.git', 'knowvel', 'delivered.json');
-  const oldRecord = join(workspace, '.devcontainer', '.knowvel-delivered.json');
-  const delivered = readJson(record, readJson(oldRecord, {}));
-  if (existsSync(oldRecord)) rmSync(oldRecord);
+// ---- 作る場所の初期ファイル ------------------------------------------------
+
+function starters() {
+  const conf = readJson(join(here, 'starter.json'), {});
+  const stateFile = join(workspace, '.knowvel-state.json');
+  const state = readJson(stateFile, {});
+  const resetId = typeof conf.resetId === 'string' && conf.resetId ? conf.resetId : null;
+  const resetting = resetId !== null && state.resetDone !== resetId;
+  const srcRoot = join(here, 'starter');
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
-  const results = { placed: [], updated: [], kept: [] };
-  for (const file of existsSync(src) ? walk(src) : []) {
-    const rel = relative(src, file);
-    const dest = join(workspace, '資料', rel);
-    const content = readFileSync(file);
-    const newHash = hash(content);
-    if (!existsSync(dest)) {
-      if (delivered[rel]) { results.kept.push(`${rel}（消されている）`); continue; }
-      put(dest, content);
-      delivered[rel] = newHash;
-      results.placed.push(rel);
-      continue;
+  const files = existsSync(srcRoot) ? walk(srcRoot).map((f) => relative(srcRoot, f)) : [];
+  const changed = [];
+  const kept = [];
+  // コミットする。コミットするものが無い（すでにコミット済みの中身と同じ）ときは、残せているので成功とみなす
+  const commit = (paths, message) => {
+    const status = git('status', '--porcelain', '--', ...paths);
+    if (status.status === 0 && status.stdout.trim() === '') return true;
+    const add = git('add', '-f', '--', ...paths);
+    const result = add.status === 0 ? git('commit', '-q', '-m', message, '--', ...paths) : add;
+    return result.status === 0;
+  };
+
+  for (const rel of files) {
+    const dest = join(workspace, rel);
+    const next = readFileSync(join(srcRoot, rel));
+    const nextHash = hash(next);
+    const known = new Set([...(conf.history?.[rel] ?? []), nextHash]);
+    const exists = existsSync(dest) && lstatSync(dest).isFile();
+    const nowHash = exists ? hash(readFileSync(dest)) : null;
+    if (nowHash === nextHash) continue;
+    if (resetting) {
+      // 1回だけの強制的な初期化。今の中身が Knowvel の版でなければ、先にコミットして残す（残せなければ替えない）
+      if (exists && !known.has(nowHash) && !commit([rel], `初期化の前の状態を残す（${rel}）`)) {
+        note(`初期ファイル: ${rel} の今の中身を残せなかったため、初期化しない`);
+        continue;
+      }
+      put(dest, next);
+      changed.push(rel);
+    } else if (exists && known.has(nowHash)) {
+      put(dest, next);
+      changed.push(rel);
+    } else if (exists) {
+      kept.push(rel);
     }
-    const nowHash = hash(readFileSync(dest));
-    if (nowHash === newHash) { delivered[rel] = newHash; continue; }
-    if (delivered[rel] === nowHash) {
-      put(dest, content);
-      delivered[rel] = newHash;
-      results.updated.push(rel);
-    } else {
-      results.kept.push(`${rel}（学生が変えている）`);
-    }
+    // ファイルが無い（学生が消した）ときは、初期化のとき以外は置き直さない
   }
-  put(record, JSON.stringify(delivered, null, 2) + '\n');
-  report.push(`教材: 置いた ${results.placed.join(',') || 'なし'} / 更新 ${results.updated.join(',') || 'なし'} / そのまま ${results.kept.join(',') || 'なし'}`);
-  log(`教材: 置いた ${results.placed.length}・更新 ${results.updated.length}・そのまま ${results.kept.length} ${results.kept.join(' ')}`);
+
+  const paths = [...changed];
+  if (resetting) {
+    put(stateFile, `${JSON.stringify({ ...state, resetDone: resetId }, null, 2)}\n`);
+    paths.push('.knowvel-state.json');
+  }
+  if (paths.length) {
+    const ok = commit(paths, `初期状態を更新${resetting ? `（初期化：${resetId}）` : ''}`);
+    if (!ok) note('初期ファイル: 自動のコミットに失敗した（ファイルは替えた）');
+  }
+  note(
+    `初期ファイル: ${resetting ? `初期化（${resetId}）・` : ''}替えた ${changed.join(',') || 'なし'}${kept.length ? ` / 学生が変えているため替えない ${kept.join(',')}` : ''}`,
+  );
 }
 
-// 6. START.md に配信の版と、試験用の確認結果を書く（本番では版だけにする）
-const report = [];
+// ---- START.md（試験用の確認結果つき。本番では版だけにする） -----------------
+
 function diagnostics() {
   const sh = (cmd) => spawnSync('bash', ['-c', cmd], { encoding: 'utf8', cwd: workspace }).stdout.trim().replace(/\n/g, ' | ');
-  const machine = readJson(join(home, '.vscode-remote', 'data', 'Machine', 'settings.json'), null);
-  report.push(`Machine の設定のキー: ${machine ? Object.keys(machine).join(', ') : '（ファイルなし）'}`);
   report.push(`道具: ${sh('for c in pdftoppm rg pip sqlite3; do command -v $c >/dev/null && printf "$c=あり " || printf "$c=なし "; done')}`);
   report.push(`git status: ${sh('git status --short') || '変更なし'}`);
+  report.push(`git log（最近3件）: ${sh('git log --format="%an: %s" -3')}`);
   report.push(`サーバーのプロセス: ${sh('pgrep -f "[b]in/server.mjs" | wc -l')}`);
-  report.push(`Claude の設定の env: ${JSON.stringify(readJson(join(home, '.claude', 'settings.json'), {}).env)}`);
   report.push(`プレビュー（localhost:3000）: ${sh("curl -s -o /dev/null -w '%{http_code}' localhost:3000/")}`);
-  report.push(`コンテナの起動時刻: ${sh('ps -o lstart= -p 1')}`);
-  report.push(`記録: ${existsSync(join(workspace, '.git', 'knowvel', 'delivered.json')) ? '.git/knowvel にある' : 'なし'} / 古い記録: ${existsSync(join(workspace, '.devcontainer', '.knowvel-delivered.json')) ? 'ある' : 'なし'}`);
+  report.push(`Claude の設定の env: ${JSON.stringify(readJson(join(home, '.claude', 'settings.json'), {}).env)}`);
 }
+
 function startPage() {
   const file = join(workspace, 'START.md');
   if (!existsSync(file)) return;
@@ -168,12 +219,13 @@ function startPage() {
   writeFileSync(file, text.replace(/\n*$/, '\n') + block);
 }
 
-// 起動のたびと接続のたびに、同じことをする（どれも、変わっていなければ何もしない）
 step('サーバー', server);
 step('Claude Code', claude);
 step('VS Code', vscode);
+step('git の除外', gitExclude);
+step('資料', materials);
 step('道具', apt);
-step('教材', materials);
+step('初期ファイル', starters);
 step('確認', diagnostics);
 step('START.md', startPage);
 log(`${phase}: 済み`);
