@@ -10,6 +10,9 @@ import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// 入口（knowvel.mjs）が新しい版を使ってよいかを確かめるときに呼ぶ。import が通れば、何もせずに終わる。
+if (process.argv[2] === 'selftest') process.exit(0);
+
 const here = dirname(fileURLToPath(import.meta.url));
 const home = homedir();
 const workspace = process.env.KNOWVEL_WORKSPACE ?? process.cwd();
