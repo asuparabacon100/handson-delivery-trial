@@ -5,7 +5,7 @@
 //   attach … 接続のたび（postAttachCommand）
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, openSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,16 +63,18 @@ function claude() {
   log(`Claude Code の設定: ${changed ? '更新した' : '変更なし'}`);
 }
 
-// 3. VS Code の設定（Codespace の中の設定。devcontainer.json の customizations と同じ場所）
+// 3. VS Code の設定。作る場所の .vscode/settings.json（ワークスペースの設定）に足す。
+//    Codespace の中の設定（~/.vscode-remote/data/Machine/settings.json）には書かない。
+//    先に作ると、devcontainer.json の customizations の設定が書き込まれなくなるため（11/29 の試験で確認）。
 function vscode() {
-  const file = join(home, '.vscode-remote', 'data', 'Machine', 'settings.json');
+  const file = join(workspace, '.vscode', 'settings.json');
   const ours = readJson(join(here, 'vscode-settings.json'), {});
   const settings = readJson(file, {});
   for (const [key, value] of Object.entries(ours)) {
     settings[key] = value && typeof value === 'object' && !Array.isArray(value) ? { ...settings[key], ...value } : value;
   }
   const changed = put(file, JSON.stringify(settings, null, 2) + '\n');
-  log(`VS Code の設定: ${changed ? '更新した' : '変更なし'}（${file}）`);
+  log(`VS Code の設定: ${changed ? '更新した' : '変更なし'}`);
 }
 
 // 4. 道具（apt）。足りないものだけを、起動を止めないように後ろで入れる
@@ -127,17 +129,15 @@ function startPage() {
   const file = join(workspace, 'START.md');
   if (!existsSync(file)) return;
   const text = readFileSync(file, 'utf8');
-  if (!text.includes('配信の版：')) appendFileSync(file, `\n---\n配信の版：${version}\n`);
+  const next = /配信の版：.*/.test(text) ? text.replace(/配信の版：.*/, `配信の版：${version}`) : `${text}\n---\n配信の版：${version}\n`;
+  if (next !== text) writeFileSync(file, next);
 }
 
-if (phase === 'start') {
-  step('サーバー', server);
-  step('Claude Code', claude);
-  step('VS Code', vscode);
-  step('道具', apt);
-  step('教材', materials);
-  step('START.md', startPage);
-} else if (phase === 'attach') {
-  step('サーバー', server);
-  log('attach: 済み');
-}
+// 起動のたびと接続のたびに、同じことをする（どれも、変わっていなければ何もしない）
+step('サーバー', server);
+step('Claude Code', claude);
+step('VS Code', vscode);
+step('道具', apt);
+step('教材', materials);
+step('START.md', startPage);
+log(`${phase}: 済み`);

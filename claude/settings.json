@@ -1,5 +1,5 @@
 {
-  "env": { "KNOWVEL_TRIAL": "v1" },
+  "env": { "KNOWVEL_TRIAL": "v2" },
   "permissions": { "deny": ["Agent"] },
   "idleCompaction": false
 }
