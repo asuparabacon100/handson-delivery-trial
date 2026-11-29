@@ -81,7 +81,11 @@ function vscode() {
 function apt() {
   const wanted = readFileSync(join(here, 'apt.txt'), 'utf8').split(/\s+/).filter(Boolean);
   const missing = wanted.filter((p) => spawnSync('dpkg-query', ['-W', '-f=${Status}', p], { encoding: 'utf8' }).stdout !== 'install ok installed');
-  if (missing.length === 0) return log('道具: 変更なし');
+  if (missing.length === 0) {
+    report.push('apt: 足りないものなし（入れていない）');
+    return log('道具: 変更なし');
+  }
+  report.push(`apt: 足りないので入れ始めた（${missing.join(' ')}）`);
   const out = openSync(join(kHome, 'apt.log'), 'a');
   const script = `sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${missing.join(' ')} && echo "[knowvel] apt 完了: ${missing.join(' ')}"`;
   // flock：ほかで入れている途中なら何もしない（止まった Codespace で鍵が残っても、プロセスが無ければ外れる）
@@ -138,6 +142,9 @@ function diagnostics() {
   report.push(`git status: ${sh('git status --short') || '変更なし'}`);
   report.push(`サーバーのプロセス: ${sh('pgrep -f "[b]in/server.mjs" | wc -l')}`);
   report.push(`Claude の設定の env: ${JSON.stringify(readJson(join(home, '.claude', 'settings.json'), {}).env)}`);
+  report.push(`プレビュー（localhost:3000）: ${sh("curl -s -o /dev/null -w '%{http_code}' localhost:3000/")}`);
+  report.push(`コンテナの起動時刻: ${sh('ps -o lstart= -p 1')}`);
+  report.push(`偽のAPIへの要求（最後）: ${sh('tail -1 ~/.knowvel/fake-api.log 2>/dev/null') || 'まだない'}`);
   report.push(`記録: ${existsSync(join(workspace, '.git', 'knowvel', 'delivered.json')) ? '.git/knowvel にある' : 'なし'} / 古い記録: ${existsSync(join(workspace, '.devcontainer', '.knowvel-delivered.json')) ? 'ある' : 'なし'}`);
 }
 function startPage() {
@@ -148,12 +155,22 @@ function startPage() {
   writeFileSync(file, text.replace(/\n*$/, '\n') + block);
 }
 
+// 7. 試験用：偽の API を起動しておく（すでに動いていれば何もしない）
+function fakeApi() {
+  const running = spawnSync('bash', ['-c', 'pgrep -f "[f]ake-api.mjs"']).status === 0;
+  if (running) return;
+  const target = join(kHome, 'bin', 'fake-api.mjs');
+  put(target, readFileSync(join(here, 'fake-api.mjs')));
+  spawn(process.execPath, [target], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+}
+
 // 起動のたびと接続のたびに、同じことをする（どれも、変わっていなければ何もしない）
 step('サーバー', server);
 step('Claude Code', claude);
 step('VS Code', vscode);
 step('道具', apt);
 step('教材', materials);
+step('偽のAPI', fakeApi);
 step('確認', diagnostics);
 step('START.md', startPage);
 log(`${phase}: 済み`);

@@ -1,5 +1,9 @@
 {
-  "env": { "KNOWVEL_TRIAL": "v3" },
+  "env": {
+    "KNOWVEL_TRIAL": "v4",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:4100",
+    "ANTHROPIC_AUTH_TOKEN": "trial-dummy-not-a-key"
+  },
   "permissions": { "deny": ["Agent"] },
   "idleCompaction": false
 }
