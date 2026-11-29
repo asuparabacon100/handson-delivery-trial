@@ -82,7 +82,8 @@ function apt() {
   if (missing.length === 0) return log('道具: 変更なし');
   const out = openSync(join(kHome, 'apt.log'), 'a');
   const script = `sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${missing.join(' ')} && echo "[knowvel] apt 完了: ${missing.join(' ')}"`;
-  spawn('bash', ['-c', script], { detached: true, stdio: ['ignore', out, out] }).unref();
+  // flock：ほかで入れている途中なら何もしない（止まった Codespace で鍵が残っても、プロセスが無ければ外れる）
+  spawn('flock', ['-n', join(kHome, 'apt.lock'), 'bash', '-c', script], { detached: true, stdio: ['ignore', out, out] }).unref();
   log(`道具: 後ろで入れ始めた（${missing.join(' ')}）。記録は ${join(kHome, 'apt.log')}`);
 }
 
