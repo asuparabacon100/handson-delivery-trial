@@ -5,7 +5,7 @@
 | ファイル | 届け先・扱い |
 | --- | --- |
 | `run.mjs` | 起動のたびに実行する処理。`node run.mjs selftest` は何もせず終わる |
-| `server.mjs` | `~/.knowvel/bin/server.mjs`（プレビューのサーバー）。毎回上書き |
+| `server.mjs` | 作る場所の `.knowvel/server.mjs`（プレビューのサーバー）。毎回上書きしてコミット |
 | `claude/CLAUDE.md`・`claude/settings.json` | `~/.claude/` に毎回上書き |
 | `vscode-settings.json` | `.vscode/settings.json` に毎回上書き |
 | `git-exclude.txt` | `.git/info/exclude` の Knowvel の区画に毎回上書き（コミットしないもの） |

@@ -7,13 +7,13 @@
 //     ~/.claude/CLAUDE.md         … claude/CLAUDE.md で上書き
 //     ~/.claude/settings.json     … claude/settings.json で上書き
 //     .vscode/settings.json       … vscode-settings.json で上書き
-//     ~/.knowvel/bin/server.mjs   … server.mjs で上書き（--watch で自動的に起動し直す）
+//     .knowvel/server.mjs         … server.mjs で上書きして、コミットする（--watch で自動的に起動し直す）
 //     .git/info/exclude の中の Knowvel の区画 … git-exclude.txt で上書き（コミットしないものの一覧）
 //   作る場所の初期ファイル（starter/ にあるもの。基本は index.html だけ）
 //     ・Knowvel が配った版（starter.json の history か、今の版）と中身が同じなら、今の版に替える
 //     ・学生が変えていたら触らない
 //     ・starter.json の resetId が、まだこのリポジトリで済んでいない値なら、1回だけ強制的に今の版にする
-//       （先に今の中身をコミットして残す。済んだことは .knowvel-state.json に書いてコミットする）
+//       （先に今の中身をコミットして残す。済んだことは .knowvel/state.json に書いてコミットする）
 //     ・替えたら、そのファイルだけを自動でコミットする
 //   それ以外（学生が作ったファイル、美術館の資料など）には触らない。
 //
@@ -72,10 +72,25 @@ const git = (...args) =>
     timeout: 20_000,
   });
 
+// 指定したファイルだけをコミットする（学生がほかにステージしているものは含めない）。
+// コミットするものが無い（すでにコミット済みの中身と同じ）ときは、残せているので成功とみなす。
+function commit(paths, message) {
+  if (!existsSync(join(workspace, '.git'))) return false;
+  const status = git('status', '--porcelain', '--', ...paths);
+  if (status.status === 0 && status.stdout.trim() === '') return true;
+  const add = git('add', '-f', '--', ...paths);
+  const result = add.status === 0 ? git('commit', '-q', '-m', message, '--', ...paths) : add;
+  return result.status === 0;
+}
+
 // ---- Knowvel の場所 -------------------------------------------------------
 
+// プレビューのサーバーは作る場所の .knowvel/server.mjs（テンプレートに最初の版があり、ここで上書きする）。
+// 入口が --watch で起動しているので、書き換えると自動で起動し直す。git で管理されているので、替えたらコミットする。
 function server() {
-  const changed = put(join(kHome, 'bin', 'server.mjs'), readFileSync(join(here, 'server.mjs')));
+  const rel = '.knowvel/server.mjs';
+  const changed = put(join(workspace, rel), readFileSync(join(here, 'server.mjs')));
+  if (changed && !commit([rel], 'プレビューのサーバーを更新')) note('サーバー: 自動のコミットに失敗した（ファイルは替えた）');
   log(`サーバー: ${changed ? '更新した' : '変更なし'}`);
 }
 
@@ -142,8 +157,9 @@ function apt() {
 
 function starters() {
   const conf = readJson(join(here, 'starter.json'), {});
-  const stateFile = join(workspace, '.knowvel-state.json');
-  const state = readJson(stateFile, {});
+  const stateRel = '.knowvel/state.json';
+  const stateFile = join(workspace, stateRel);
+  const state = readJson(stateFile, readJson(join(workspace, '.knowvel-state.json'), {}));
   const resetId = typeof conf.resetId === 'string' && conf.resetId ? conf.resetId : null;
   const resetting = resetId !== null && state.resetDone !== resetId;
   const srcRoot = join(here, 'starter');
@@ -151,14 +167,6 @@ function starters() {
   const files = existsSync(srcRoot) ? walk(srcRoot).map((f) => relative(srcRoot, f)) : [];
   const changed = [];
   const kept = [];
-  // コミットする。コミットするものが無い（すでにコミット済みの中身と同じ）ときは、残せているので成功とみなす
-  const commit = (paths, message) => {
-    const status = git('status', '--porcelain', '--', ...paths);
-    if (status.status === 0 && status.stdout.trim() === '') return true;
-    const add = git('add', '-f', '--', ...paths);
-    const result = add.status === 0 ? git('commit', '-q', '-m', message, '--', ...paths) : add;
-    return result.status === 0;
-  };
 
   for (const rel of files) {
     const dest = join(workspace, rel);
@@ -188,7 +196,7 @@ function starters() {
   const paths = [...changed];
   if (resetting) {
     put(stateFile, `${JSON.stringify({ ...state, resetDone: resetId }, null, 2)}\n`);
-    paths.push('.knowvel-state.json');
+    paths.push(stateRel);
   }
   if (paths.length) {
     const ok = commit(paths, `初期状態を更新${resetting ? `（初期化：${resetId}）` : ''}`);
@@ -206,7 +214,7 @@ function diagnostics() {
   report.push(`道具: ${sh('for c in pdftoppm rg pip sqlite3; do command -v $c >/dev/null && printf "$c=あり " || printf "$c=なし "; done')}`);
   report.push(`git status: ${sh('git status --short') || '変更なし'}`);
   report.push(`git log（最近3件）: ${sh('git log --format="%an: %s" -3')}`);
-  report.push(`サーバーのプロセス: ${sh('pgrep -f "[b]in/server.mjs" | wc -l')}`);
+  report.push(`サーバーのプロセス: ${sh('pgrep -f "[.]knowvel/server.mjs" | wc -l')}`);
   report.push(`プレビュー（localhost:3000）: ${sh("curl -s -o /dev/null -w '%{http_code}' localhost:3000/")}`);
   report.push(`Claude の設定の env: ${JSON.stringify(readJson(join(home, '.claude', 'settings.json'), {}).env)}`);
 }

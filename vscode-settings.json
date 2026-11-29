@@ -5,7 +5,7 @@
     ".claude": true,
     ".vscode": true,
     ".gitignore": true,
-    ".knowvel-state.json": true,
-    "scripts": true
+    "scripts": true,
+    ".knowvel": true
   }
 }
