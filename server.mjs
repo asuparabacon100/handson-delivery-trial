@@ -1,13 +1,12 @@
-// v13: 配信の試験（処理を Python の run.py にした）
-// プレビュー用のサーバー（http://localhost:3000/）。Knowvel が配る版。ファイルが変わると、開いているページを再読み込みする。
+// プレビュー用のサーバー（http://localhost:3000/）。ファイルが変わると、開いているページを再読み込みする。
 // /api/<名前> は、作る場所の api/<名前>.mjs の default export（(request, response) => {...}）で応える。
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const port = Number(process.env.PORT ?? 3000);
-const root = join(process.env.KNOWVEL_WORKSPACE ?? process.cwd(), sep);
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 const types = {
   '.html': 'text/html; charset=utf-8',
