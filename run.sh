@@ -46,7 +46,7 @@ status="$(git status --short | tr '\n' ' ')"
   echo
   echo "- 道具:$tools"
   echo "- git status: ${status:-変更なし}"
-  echo "- git log（最近3件）: $(git log --format='%an: %s' -3 | tr '\n' '/')"
+  echo "- git log（最近3件）: $(git log --format='%an: %s' -3 | paste -sd/ -)"
   echo "- サーバーのプロセス: $(pgrep -f '[.]knowvel/server.mjs' | wc -l)"
   echo "- プレビュー（localhost:3000）: $(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)"
   echo "- Claude の設定の env: $(jq -c .env ~/.claude/settings.json 2>/dev/null)"
