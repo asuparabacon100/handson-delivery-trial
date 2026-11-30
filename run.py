@@ -31,7 +31,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 WORKSPACE = Path(os.environ.get("KNOWVEL_WORKSPACE", os.getcwd()))
-KNOWVEL_HOME = Path(os.environ.get("KNOWVEL_HOME", HOME / ".knowvel"))
 VERSION = (HERE / "VERSION").read_text().strip()
 report = []
 
@@ -165,39 +164,6 @@ def git_exclude():
     put(file, (kept + "\n" if kept else "") + f"{start}\n{ours}\n{end}\n")
 
 
-def apt():
-    wanted = (HERE / "apt.txt").read_text().split()
-    missing = [
-        p
-        for p in wanted
-        if subprocess.run(
-            ["dpkg-query", "-W", "-f=${Status}", p],
-            check=False,
-            capture_output=True,
-            text=True,
-        ).stdout
-        != "install ok installed"
-    ]
-    if not missing:
-        return log("道具: 変更なし")
-    KNOWVEL_HOME.mkdir(parents=True, exist_ok=True)
-    names = " ".join(missing)
-    script = (
-        "sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
-        f'{names} && echo "[knowvel] apt 完了: {names}"'
-    )
-    with open(KNOWVEL_HOME / "apt.log", "a") as out:
-        # 後ろで続ける（この処理が終わっても止めない）。flock -n：ほかで入れている途中なら何もしない
-        subprocess.Popen(
-            ["flock", "-n", str(KNOWVEL_HOME / "apt.lock"), "bash", "-c", script],
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=out,
-            start_new_session=True,
-        )
-    note(f"道具: 後ろで入れ始めた（{names}）")
-
-
 # ---- 作る場所の初期ファイル ------------------------------------------------
 
 
@@ -327,7 +293,6 @@ for name, fn in [
     ("Claude Code", claude),
     ("VS Code", vscode),
     ("git の除外", git_exclude),
-    ("道具", apt),
     ("初期ファイル", starters),
     ("確認", diagnostics),
     ("START.md", start_page),
