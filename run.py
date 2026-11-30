@@ -14,6 +14,7 @@
     ・starter.json の resetId が、まだこのリポジトリで済んでいない値なら、1回だけ強制的に今の版にする
       （先に今の中身をコミットして残す。済んだ resetId は .knowvel/state.json に一覧で書いてコミットする）
       対象のファイルをすべて今の版にできたときだけ、済んだと記録する（できなければ、次の起動でもう一度試す）
+      やり直しのときは、まだ今の版にしていないファイルだけを初期化する（済んだファイルは state.json の resetProgress に書く）
     ・次のファイルは、通常の更新でも初期化でも触らない（保留する）
       作業ツリーと違う版がステージされている（git add した）もの … 替えるとステージした版が消えるため
       ふつうのファイルではないもの（フォルダーなど） … 中身を消さないため
@@ -36,6 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 WORKSPACE = Path(os.environ.get("KNOWVEL_WORKSPACE", os.getcwd()))
+KNOWVEL_HOME = Path(os.environ.get("KNOWVEL_HOME", HOME / ".knowvel"))
 VERSION = (HERE / "VERSION").read_text().strip()
 
 
@@ -130,6 +132,28 @@ def git_once(args):
         return subprocess.CompletedProcess(args, 1, "", str(error))
 
 
+def git_input(args, data):
+    """標準入力に data を渡して git を実行する（update-index --index-info 用）。ロックで失敗したら、git() と同じく待ってやり直す"""
+    result = None
+    for _ in range(15):
+        try:
+            result = subprocess.run(
+                ["git", *args],
+                check=False,
+                cwd=WORKSPACE,
+                input=data,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if result.returncode == 0 or ".lock': File exists" not in result.stderr:
+            break
+        time.sleep(1)
+    return result is not None and result.returncode == 0
+
+
 def git(*args):
     """学生や Claude Code が git を使っている途中（index.lock・HEAD.lock などがある）なら、終わるのを待ってやり直す（1秒おきに14回まで）。
     ロックのファイルは消さない（使っている途中のものを壊すため）。待っても空かなければ失敗を返す。"""
@@ -177,19 +201,35 @@ def staged(rel):
 def commit(paths, message):
     """指定したファイルだけをコミットする（学生がほかにステージしているものは含めない）。
     コミットするものが無い（すでにコミット済みの中身と同じ）ときは、残せているので成功とみなす。
-    呼ぶ側で staged() を確かめてから呼ぶ（パスを指定したコミットは、ステージした版ではなく作業ツリーの中身を記録するため）。"""
+    パスを指定したコミットは、ステージした版ではなく作業ツリーの中身を記録する。そのため、作業ツリーと違う版が
+    ステージされているファイルがあれば、コミットしない（呼ぶ側でも確かめているが、git add の直前にもう一度確かめる。
+    学生や Claude Code の git とロックを共有できないので、その間に入る操作までは防げない）。"""
     if not (WORKSPACE / ".git").exists():
         return False
     status = git("status", "--porcelain", "--", *paths)
     if status.returncode == 0 and status.stdout.strip() == "":
         return True
+    if any(staged(p) for p in paths):
+        return False
+    # コミットに失敗したときに、配信が始まる前のステージに戻せるよう覚えておく
+    before = git("ls-files", "-s", "-z", "--", *paths)
+    if before.returncode != 0:
+        return False
     if git("add", "-f", "--", *paths).returncode != 0:
         return False
     if git("commit", "-q", "-m", message, "--", *paths).returncode == 0:
         return True
-    # コミットに失敗したら、ここでステージした分を戻す（残すと、次の回に学生がステージしたものと見分けられないため）。
-    # 呼ぶ前に staged() を確かめているので、ステージした版は作業ツリーと同じ。戻しても中身は失われない
-    git("reset", "-q", "--", *paths)
+    # コミットに失敗したら、ステージを配信の前の状態に戻す（Knowvel がステージした分だけを外し、学生が前からステージしていた分は残す。
+    # 残すと、次の回に学生がステージしたものと見分けられないため）
+    entries = [e for e in before.stdout.split("\0") if e]
+    listed = {e.split("\t", 1)[1] for e in entries}
+    if entries:
+        git_input(
+            ["update-index", "-z", "--index-info"], "".join(e + "\0" for e in entries)
+        )
+    absent = [p for p in paths if p not in listed]
+    if absent:
+        git("rm", "-q", "--cached", "--ignore-unmatch", "--", *absent)
     return False
 
 
@@ -284,6 +324,16 @@ def starters():
         if src_root.exists()
         else []
     )
+    # 初期化の途中経過：この resetId で、すでに今の版にしたファイル（やり直しのときは、残りのファイルだけを初期化する）
+    progress_all = state.get("resetProgress")
+    progress_all = progress_all if isinstance(progress_all, dict) else {}
+    progress = progress_all.get(reset_id) if resetting else None
+    progress = (
+        {x for x in progress if isinstance(x, str)}
+        if isinstance(progress, list)
+        else set()
+    )
+    progress_before = set(progress)
     changed = []  # 替えたもの
     kept = []  # 学生が変えているため、替えないもの
     held = []  # 触らずに保留したもの（初期化のときに1つでもあれば、済んだと記録しない）
@@ -292,6 +342,8 @@ def starters():
     for rel in files:
         dest = WORKSPACE / rel
         new = (src_root / rel).read_bytes()
+        # このファイルを強制的に初期化するか（この resetId で、まだ今の版にしていないものだけ）
+        file_resetting = resetting and rel not in progress
         # Knowvel が配った版の sha256
         known = set(conf.get("history", {}).get(rel, [])) | {sha256(new)}
         # 今の中身（無ければ None）
@@ -301,15 +353,22 @@ def starters():
             held.append(f"{rel}（ファイルではない）")
             continue
         if now == sha256(new):
-            # すでに今の版。前にコミットに失敗していれば、ここで残す（作業ツリーと違う版がステージされていれば、ステージした版を消さないよう残さない）
-            if not staged(rel):
-                current.append(rel)
+            # すでに今の版。前にコミットに失敗していれば、ここで残す。
+            # 作業ツリーと違う版がステージされていれば、ステージした版を消さないよう残さない。
+            # 初期化の途中なら保留にする（今の版が HEAD にないまま、済んだと記録しないため）
+            if staged(rel):
+                if resetting:
+                    held.append(f"{rel}（作業ツリーと違う版がステージされている）")
+                continue
+            current.append(rel)
+            if file_resetting:
+                progress.add(rel)
             continue
         # 作業ツリーと違う版がステージされていれば触らない（替えてコミットすると、ステージした版が消えるため）
         if staged(rel):
             held.append(f"{rel}（作業ツリーと違う版がステージされている）")
             continue
-        if resetting:
+        if file_resetting:
             # 1回だけの強制的な初期化。今の中身が Knowvel の版でなければ、先にコミットして残す（残せなければ替えない）
             if (
                 now is not None
@@ -329,12 +388,29 @@ def starters():
             continue
         changed.append(rel)
         current.append(rel)
+        if file_resetting:
+            progress.add(rel)
 
     # 初期化は、対象をすべて今の版にできたときだけ、済んだと記録する（保留があれば、次の起動でもう一度試す）
     recorded = resetting and not held
     if recorded:
         # resetDone（最後の1つ）も書き続ける。前の版の run.py（resetDone しか読まない）に戻しても、同じ合図の初期化を繰り返さないため
+        rest = {k: v for k, v in progress_all.items() if k != reset_id}
         new_state = {**state, "resetsDone": [*done, reset_id], "resetDone": reset_id}
+        if rest:
+            new_state["resetProgress"] = rest
+        else:
+            new_state.pop("resetProgress", None)
+        put(
+            WORKSPACE / state_rel,
+            json.dumps(new_state, indent=2, ensure_ascii=False) + "\n",
+        )
+    elif resetting and progress != progress_before:
+        # 保留があって済んでいないときは、今の版にしたファイルを途中経過として記録する
+        new_state = {
+            **state,
+            "resetProgress": {**progress_all, reset_id: sorted(progress)},
+        }
         put(
             WORKSPACE / state_rel,
             json.dumps(new_state, indent=2, ensure_ascii=False) + "\n",
@@ -353,6 +429,14 @@ def starters():
         paths, "初期状態を更新" + (f"（初期化：{reset_id}）" if recorded else "")
     ):
         log("初期ファイル: 自動のコミットに失敗した（次の起動でもう一度試す）")
+    # 学生が START.md で確かめる初期化の状態（run.sh が START.md に書く）。合図が空なら何も出さない。細かい理由はログに出す
+    if reset_id is None:
+        reset_status = ""
+    elif resetting and held:
+        reset_status = f"初期化 {reset_id}：まだです。このタブを開き直してください（直らなければ、近くのスタッフに声をかけてください）"
+    else:
+        reset_status = f"初期化 {reset_id}：済み"
+    put(KNOWVEL_HOME / "reset-status.txt", reset_status + "\n")
     log(
         "初期ファイル: "
         + (f"初期化（{reset_id}）・" if recorded else "")

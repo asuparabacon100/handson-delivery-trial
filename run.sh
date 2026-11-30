@@ -35,8 +35,38 @@ if [ -n "$missing" ]; then
 fi
 
 # ---- 設定・サーバー・初期ファイル（run.py） -----------------------------------
+# run.py は、初期化の状態を reset-status.txt に書く（前の回の状態が残らないよう、先に消す）
+status_file="$KNOWVEL_HOME/reset-status.txt"
+rm -f "$status_file"
 # -I：学生の環境の Python の設定（PYTHONPATH やユーザーのパッケージ）に左右されないようにする
 python3 -I "$HERE/run.py"
+
+# ---- START.md の先頭に、配信の版（コミットの日時）と初期化の状態を出す ---------------
+# 学生は、授業の冒頭にスクリーンに映した版と見比べる。古いままなら、タブを開き直す（接続のたびに取り込むため）。
+# 版はコミットの日時（日本時間）。push するだけで変わるので、上げ忘れがない。
+# キーの確認の次の空行の後に、目印の行・状態の行・空行を入れる。目印から3行を、毎回書き直す。
+# START.md は、テンプレートの start-page.mjs が起動のたびに作り直す（接続のときは作り直さない）。
+start_md="$WORKSPACE/START.md"
+if [ -f "$start_md" ]; then
+  when="$(TZ=Asia/Tokyo git -C "$HERE" log -1 --date=format-local:'%-m/%-d %H:%M' --format=%cd 2>/dev/null)"
+  if [ -f "$status_file" ]; then
+    reset="$(head -n 1 "$status_file")"
+  else
+    reset="初期化の状態：確認できませんでした（近くのスタッフに声をかけてください）"
+  fi
+  line="**配信：${when:-不明} の版${reset:+・$reset}**"
+  mark='<!-- knowvel:版（この下の行は Knowvel が毎回書き直す） -->'
+  mkdir -p "$KNOWVEL_HOME"
+  awk -v mark="$mark" -v line="$line" '
+    $0 == mark { skip = 2; next }       # 前に書いた目印・状態・空行を消す
+    skip > 0 { skip--; next }
+    { print }
+    key && !done && $0 == "" { print mark; print line; print ""; done = 1 }
+    /^\*\*キーの確認/ { key = 1 }
+    END { if (!done) { print mark; print line; print "" } }
+  ' "$start_md" >"$KNOWVEL_HOME/START.md.tmp" && mv "$KNOWVEL_HOME/START.md.tmp" "$start_md"
+  echo "[knowvel] START.md: ${line//\*/}"
+fi
 
 # ---- 試験用：確認の結果を START.md の最後に書く（本番では消す） ----------------
 cd "$WORKSPACE" || exit 0
