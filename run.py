@@ -3,7 +3,6 @@
 
 場所ごとの扱い：
   Knowvel の場所（毎回、配布元とまるごと同じにする）
-    資料/                      … materials/ と完全に一致させる（無いファイルは消す）
     ~/.claude/CLAUDE.md         … claude/CLAUDE.md で上書き
     ~/.claude/settings.json     … claude/settings.json で上書き
     .vscode/settings.json       … vscode-settings.json で上書き
@@ -164,33 +163,6 @@ def git_exclude():
         count=1,
     ).rstrip("\n")
     put(file, (kept + "\n" if kept else "") + f"{start}\n{ours}\n{end}\n")
-
-
-def materials():
-    """資料/ を materials/ と完全に一致させる"""
-    counts = {"written": 0, "removed": 0}
-
-    def sync(src, dest):
-        if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
-            dest.unlink()
-        dest.mkdir(parents=True, exist_ok=True)
-        want = {entry.name: entry for entry in src.iterdir()}
-        for entry in dest.iterdir():
-            if entry.name not in want:
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
-                else:
-                    entry.unlink()
-                counts["removed"] += 1
-        for name, entry in want.items():
-            if entry.is_dir():
-                sync(entry, dest / name)
-            elif put(dest / name, entry.read_bytes()):
-                counts["written"] += 1
-
-    if (HERE / "materials").exists():
-        sync(HERE / "materials", WORKSPACE / "資料")
-    note(f"資料: 書いた {counts['written']}・消した {counts['removed']}")
 
 
 def apt():
@@ -355,7 +327,6 @@ for name, fn in [
     ("Claude Code", claude),
     ("VS Code", vscode),
     ("git の除外", git_exclude),
-    ("資料", materials),
     ("道具", apt),
     ("初期ファイル", starters),
     ("確認", diagnostics),

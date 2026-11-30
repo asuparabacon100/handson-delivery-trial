@@ -10,7 +10,6 @@
 | `claude/CLAUDE.md`・`claude/settings.json` | `~/.claude/` に毎回上書き |
 | `vscode-settings.json` | `.vscode/settings.json` に毎回上書き |
 | `git-exclude.txt` | `.git/info/exclude` の Knowvel の区画に毎回上書き（コミットしないもの） |
-| `materials/` | `資料/` と毎回完全に一致させる |
 | `starter/` | 作る場所の初期ファイル。Knowvel の版のままなら替える。`starter.json` の `resetId` で1回だけ強制的に初期化 |
 | `starter.json` | `resetId`（初期化の合図）と、過去に配った初期ファイルの sha256（`history`） |
 | `apt.txt` | 足りなければ apt で入れる |
