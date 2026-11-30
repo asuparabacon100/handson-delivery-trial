@@ -1,10 +1,11 @@
 # handson-delivery-trial
 
-授業の Codespace に、Knowvel から設定・教材・サーバーを届けるための試験用リポジトリです。テンプレートの `.devcontainer/knowvel.sh` が、起動・接続のたびにこのリポジトリを `~/.knowvel/src` に git で取ってきて、`run.sh` を実行します。
+授業の Codespace に、Knowvel から設定・教材・サーバーを届けるための試験用リポジトリです。テンプレートの `.devcontainer/knowvel.sh` が、起動・接続のたびにこのリポジトリを `~/.knowvel/src` に git で取ってきて、`run.sh` を実行します。`run.sh` は `run.py` を呼ぶだけです。
 
 | ファイル | 届け先・扱い |
 | --- | --- |
-| `run.sh` | 起動・接続のたびに実行する処理（`bash run.sh start` / `attach`。1行ずつ追うときは `bash -x run.sh start`） |
+| `run.sh` | 入口から呼ばれる。`run.py` を呼ぶだけ（入口はこのファイル名で固定。中で呼ぶものは後から変えられる） |
+| `run.py` | 起動・接続のたびに実行する処理（`python3 run.py start` / `attach`）。標準ライブラリだけを使う |
 | `server.mjs` | 作る場所の `.knowvel/server.mjs`（プレビューのサーバー）。毎回上書きしてコミット |
 | `claude/CLAUDE.md`・`claude/settings.json` | `~/.claude/` に毎回上書き |
 | `vscode-settings.json` | `.vscode/settings.json` に毎回上書き |
