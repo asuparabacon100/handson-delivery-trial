@@ -17,7 +17,9 @@
     ・次のファイルは、通常の更新でも初期化でも触らない（保留する）
       作業ツリーと違う版がステージされている（git add した）もの … 替えるとステージした版が消えるため
       ふつうのファイルではないもの（フォルダーなど） … 中身を消さないため
+      判定の後に中身が変わったもの（学生が保存した） … 置き換える直前にもう一度確かめる
     ・今の版になっているファイルは、毎回コミットを試す（前にコミットに失敗した分も、ここで残る）
+      済んだ記録（state.json）は、初期ファイルがすべて今の版のときだけコミットする
   それ以外（学生が作ったファイル、美術館の資料など）には触らない。
 
   python3 run.py … 起動のたび・接続のたびに、同じことをする
@@ -77,6 +79,33 @@ def put(dest, data):
     return True
 
 
+def content_sha(path):
+    """今の中身の sha256。無ければ None、ふつうのファイルではない（フォルダー・リンク）なら "other" """
+    if is_plain_file(path):
+        return sha256(path.read_bytes())
+    if path.exists() or path.is_symlink():
+        return "other"
+    return None
+
+
+def replace_if_unchanged(dest, expected, data):
+    """dest の中身が expected（content_sha の値）のままのときだけ、data に置き換える。置き換えたら True。
+    判定の後に学生が保存した（自動保存・Claude Code の書き込みを含む）中身を上書きしないよう、
+    一時ファイルを先に書いておき、置き換える直前にもう一度中身を確かめてから、rename で一度に置き換える。
+    確かめてから置き換えるまでの間はごく短いが、エディターとロックを共有できないため、0にはできない。"""
+    tmp = WORKSPACE / ".knowvel" / "tmp" / f"{dest.name}.{os.getpid()}"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_bytes(data)
+    try:
+        if content_sha(dest) != expected:
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp, dest)
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def git_once(args):
     try:
         return subprocess.run(
@@ -115,14 +144,34 @@ def git(*args):
 
 def staged(rel):
     """そのファイルに、作業ツリーと違う版がステージされているか（替えたりコミットしたりすると、ステージした版が消える）。
+    HEAD・ステージ・作業ツリーの中身（blob）を直接比べる。ステージした削除（無いことをステージした場合）も、ステージした版として扱う。
     ステージした版が作業ツリーと同じなら、作業ツリーの中身をコミットしても何も失われないので、False にする
     （Knowvel の git add の後でコミットだけ失敗した場合も、次の回にそのままコミットできる）。
     確かめられないときは、ステージしている扱いにする（触らないほうが安全）。"""
     if not (WORKSPACE / ".git").exists():
         return False
-    differs_from_head = git("diff", "--cached", "--quiet", "--", rel).returncode != 0
-    differs_from_tree = git("diff", "--quiet", "--", rel).returncode != 0
-    return differs_from_head and differs_from_tree
+    listed = git("ls-files", "-s", "--", rel)
+    if listed.returncode != 0:
+        return True
+    entries = listed.stdout.splitlines()
+    if len(entries) > 1:
+        return True  # マージの衝突の途中など
+    index_blob = entries[0].split()[1] if entries else None
+    head = git("rev-parse", "-q", "--verify", f"HEAD:{rel}")
+    head_blob = head.stdout.strip() if head.returncode == 0 else None
+    if index_blob == head_blob:
+        return False  # ステージした変更はない
+    path = WORKSPACE / rel
+    if is_plain_file(path):
+        hashed = git("hash-object", "--", rel)
+        if hashed.returncode != 0:
+            return True
+        tree_blob = hashed.stdout.strip()
+    elif path.exists() or path.is_symlink():
+        return True
+    else:
+        tree_blob = None
+    return index_blob != tree_blob
 
 
 def commit(paths, message):
@@ -136,7 +185,12 @@ def commit(paths, message):
         return True
     if git("add", "-f", "--", *paths).returncode != 0:
         return False
-    return git("commit", "-q", "-m", message, "--", *paths).returncode == 0
+    if git("commit", "-q", "-m", message, "--", *paths).returncode == 0:
+        return True
+    # コミットに失敗したら、ここでステージした分を戻す（残すと、次の回に学生がステージしたものと見分けられないため）。
+    # 呼ぶ前に staged() を確かめているので、ステージした版は作業ツリーと同じ。戻しても中身は失われない
+    git("reset", "-q", "--", *paths)
+    return False
 
 
 # ---- Knowvel の場所 -------------------------------------------------------
@@ -201,7 +255,7 @@ def git_exclude():
 
 
 def resets_done(state):
-    """済んだ resetId の一覧。前の形（resetDone に最後の1つだけ）も読む"""
+    """済んだ resetId の一覧（resetsDone）。前の形（resetDone に最後の1つだけ）も読む"""
     done = state.get("resetsDone")
     done = [x for x in done if isinstance(x, str)] if isinstance(done, list) else []
     old = state.get("resetDone")
@@ -240,12 +294,12 @@ def starters():
         new = (src_root / rel).read_bytes()
         # Knowvel が配った版の sha256
         known = set(conf.get("history", {}).get(rel, [])) | {sha256(new)}
+        # 今の中身（無ければ None）
+        now = content_sha(dest)
         # ふつうのファイルではないもの（フォルダー、リンク）は、中身を消さないよう触らない
-        if (dest.exists() or dest.is_symlink()) and not is_plain_file(dest):
+        if now == "other":
             held.append(f"{rel}（ファイルではない）")
             continue
-        # 今の中身（無ければ None）
-        now = sha256(dest.read_bytes()) if dest.exists() else None
         if now == sha256(new):
             # すでに今の版。前にコミットに失敗していれば、ここで残す（作業ツリーと違う版がステージされていれば、ステージした版を消さないよう残さない）
             if not staged(rel):
@@ -264,30 +318,36 @@ def starters():
             ):
                 held.append(f"{rel}（今の中身を残せなかった）")
                 continue
-            put(dest, new)
-            changed.append(rel)
-            current.append(rel)
-        elif now is None:
-            pass  # ファイルが無い（学生が消した）ときは、初期化のとき以外は置き直さない
-        elif now in known:
-            put(dest, new)
-            changed.append(rel)
-            current.append(rel)
-        else:
-            kept.append(rel)  # 学生が変えている
+        elif now is None or now not in known:
+            # ファイルが無い（学生が消した）ときは、初期化のとき以外は置き直さない。学生が変えていたら替えない
+            if now is not None:
+                kept.append(rel)
+            continue
+        # 判定の後に学生が保存していたら替えない（次の起動で、その中身からもう一度判定する）
+        if not replace_if_unchanged(dest, now, new):
+            held.append(f"{rel}（判定の後に中身が変わった）")
+            continue
+        changed.append(rel)
+        current.append(rel)
 
     # 初期化は、対象をすべて今の版にできたときだけ、済んだと記録する（保留があれば、次の起動でもう一度試す）
     recorded = resetting and not held
     if recorded:
-        new_state = {k: v for k, v in state.items() if k != "resetDone"}
-        new_state["resetsDone"] = [*done, reset_id]
+        # resetDone（最後の1つ）も書き続ける。前の版の run.py（resetDone しか読まない）に戻しても、同じ合図の初期化を繰り返さないため
+        new_state = {**state, "resetsDone": [*done, reset_id], "resetDone": reset_id}
         put(
             WORKSPACE / state_rel,
             json.dumps(new_state, indent=2, ensure_ascii=False) + "\n",
         )
-    # 記録は、記録したときだけでなく毎回コミットを試す（前にコミットに失敗した分も残す）
     paths = list(current)
-    if is_plain_file(WORKSPACE / state_rel) and not staged(state_rel):
+    # 記録は毎回コミットを試す（前にコミットに失敗した分も残す）。ただし、初期ファイルがすべて今の版のときだけ
+    # （初期化の後のコミットに失敗し、次の起動までに学生が変えていたら、初期化の版が履歴にないまま記録だけが残るため。
+    #   記録は作業ツリーにあるので、初期化を繰り返すことはない）
+    if (
+        is_plain_file(WORKSPACE / state_rel)
+        and not staged(state_rel)
+        and (recorded or len(current) == len(files))
+    ):
         paths.append(state_rel)
     if paths and not commit(
         paths, "初期状態を更新" + (f"（初期化：{reset_id}）" if recorded else "")
