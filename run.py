@@ -17,7 +17,7 @@
     ・替えたら、そのファイルだけを自動でコミットする
   それ以外（学生が作ったファイル、美術館の資料など）には触らない。
 
-  python3 run.py start / attach … 起動のたび・接続のたび（同じことをする）
+  python3 run.py … 起動のたび・接続のたびに、同じことをする
 """
 
 import hashlib
@@ -26,15 +26,13 @@ import os
 import re
 import shutil
 import subprocess
-import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 WORKSPACE = Path(os.environ.get("KNOWVEL_WORKSPACE", os.getcwd()))
 KNOWVEL_HOME = Path(os.environ.get("KNOWVEL_HOME", HOME / ".knowvel"))
-PHASE = sys.argv[1] if len(sys.argv) > 1 else "start"
 VERSION = (HERE / "VERSION").read_text().strip()
 report = []
 
@@ -59,7 +57,7 @@ def sha256(data):
 def read_json(path, fallback):
     try:
         return json.loads(Path(path).read_text())
-    except Exception:
+    except (OSError, ValueError):
         return fallback
 
 
@@ -86,8 +84,19 @@ def put(dest, data):
 def git(*args):
     try:
         return subprocess.run(
-            ["git", "-c", "user.name=Knowvel", "-c", "user.email=knowvel@example.invalid", *args],
-            cwd=WORKSPACE, capture_output=True, text=True, timeout=20,
+            [
+                "git",
+                "-c",
+                "user.name=Knowvel",
+                "-c",
+                "user.email=knowvel@example.invalid",
+                *args,
+            ],
+            check=False,
+            cwd=WORKSPACE,
+            capture_output=True,
+            text=True,
+            timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return subprocess.CompletedProcess(args, 1, "", str(error))
@@ -120,13 +129,21 @@ def server():
 
 
 def claude():
-    a = put(HOME / ".claude" / "CLAUDE.md", (HERE / "claude" / "CLAUDE.md").read_bytes())
-    b = put(HOME / ".claude" / "settings.json", (HERE / "claude" / "settings.json").read_bytes())
+    a = put(
+        HOME / ".claude" / "CLAUDE.md", (HERE / "claude" / "CLAUDE.md").read_bytes()
+    )
+    b = put(
+        HOME / ".claude" / "settings.json",
+        (HERE / "claude" / "settings.json").read_bytes(),
+    )
     log(f"Claude Code の設定: {'更新した' if a or b else '変更なし'}")
 
 
 def vscode():
-    changed = put(WORKSPACE / ".vscode" / "settings.json", (HERE / "vscode-settings.json").read_bytes())
+    changed = put(
+        WORKSPACE / ".vscode" / "settings.json",
+        (HERE / "vscode-settings.json").read_bytes(),
+    )
     log(f"VS Code の設定: {'更新した' if changed else '変更なし'}")
 
 
@@ -140,7 +157,12 @@ def git_exclude():
     ours = (HERE / "git-exclude.txt").read_text().strip()
     text = file.read_text() if file.exists() else ""
     # 前に書いた区画を除いた残り
-    kept = re.sub(r"\n?" + re.escape(start) + r"[\s\S]*?" + re.escape(end) + r"\n?", "\n", text, count=1).rstrip("\n")
+    kept = re.sub(
+        r"\n?" + re.escape(start) + r"[\s\S]*?" + re.escape(end) + r"\n?",
+        "\n",
+        text,
+        count=1,
+    ).rstrip("\n")
     put(file, (kept + "\n" if kept else "") + f"{start}\n{ours}\n{end}\n")
 
 
@@ -174,8 +196,15 @@ def materials():
 def apt():
     wanted = (HERE / "apt.txt").read_text().split()
     missing = [
-        p for p in wanted
-        if subprocess.run(["dpkg-query", "-W", "-f=${Status}", p], capture_output=True, text=True).stdout != "install ok installed"
+        p
+        for p in wanted
+        if subprocess.run(
+            ["dpkg-query", "-W", "-f=${Status}", p],
+            check=False,
+            capture_output=True,
+            text=True,
+        ).stdout
+        != "install ok installed"
     ]
     if not missing:
         return log("道具: 変更なし")
@@ -189,7 +218,10 @@ def apt():
         # 後ろで続ける（この処理が終わっても止めない）。flock -n：ほかで入れている途中なら何もしない
         subprocess.Popen(
             ["flock", "-n", str(KNOWVEL_HOME / "apt.lock"), "bash", "-c", script],
-            stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=out,
+            start_new_session=True,
         )
     note(f"道具: 後ろで入れ始めた（{names}）")
 
@@ -201,23 +233,39 @@ def starters():
     conf = read_json(HERE / "starter.json", {})
     state_rel = ".knowvel/state.json"
     state = read_json(WORKSPACE / state_rel, {})
-    reset_id = conf.get("resetId") if isinstance(conf.get("resetId"), str) and conf.get("resetId") else None
+    reset_id = (
+        conf.get("resetId")
+        if isinstance(conf.get("resetId"), str) and conf.get("resetId")
+        else None
+    )
     resetting = reset_id is not None and state.get("resetDone") != reset_id
     src_root = HERE / "starter"
-    files = sorted(str(f.relative_to(src_root)) for f in src_root.rglob("*") if f.is_file()) if src_root.exists() else []
+    files = (
+        sorted(str(f.relative_to(src_root)) for f in src_root.rglob("*") if f.is_file())
+        if src_root.exists()
+        else []
+    )
     changed = []
     kept = []
 
     for rel in files:
         dest = WORKSPACE / rel
         new = (src_root / rel).read_bytes()
-        known = set(conf.get("history", {}).get(rel, [])) | {sha256(new)}  # Knowvel が配った版の sha256
-        now = sha256(dest.read_bytes()) if is_plain_file(dest) else None  # 今の中身（無ければ None）
+        known = set(conf.get("history", {}).get(rel, [])) | {
+            sha256(new)
+        }  # Knowvel が配った版の sha256
+        now = (
+            sha256(dest.read_bytes()) if is_plain_file(dest) else None
+        )  # 今の中身（無ければ None）
         if now == sha256(new):
             continue  # すでに今の版
         if resetting:
             # 1回だけの強制的な初期化。今の中身が Knowvel の版でなければ、先にコミットして残す（残せなければ替えない）
-            if now is not None and now not in known and not commit([rel], f"初期化の前の状態を残す（{rel}）"):
+            if (
+                now is not None
+                and now not in known
+                and not commit([rel], f"初期化の前の状態を残す（{rel}）")
+            ):
                 note(f"初期ファイル: {rel} の今の中身を残せなかったため、初期化しない")
                 continue
             put(dest, new)
@@ -232,9 +280,15 @@ def starters():
 
     paths = list(changed)
     if resetting:
-        put(WORKSPACE / state_rel, json.dumps({**state, "resetDone": reset_id}, indent=2, ensure_ascii=False) + "\n")
+        put(
+            WORKSPACE / state_rel,
+            json.dumps({**state, "resetDone": reset_id}, indent=2, ensure_ascii=False)
+            + "\n",
+        )
         paths.append(state_rel)
-    if paths and not commit(paths, "初期状態を更新" + (f"（初期化：{reset_id}）" if resetting else "")):
+    if paths and not commit(
+        paths, "初期状態を更新" + (f"（初期化：{reset_id}）" if resetting else "")
+    ):
         note("初期ファイル: 自動のコミットに失敗した（ファイルは替えた）")
     note(
         "初期ファイル: "
@@ -249,29 +303,49 @@ def starters():
 
 def diagnostics():
     def sh(cmd):
-        out = subprocess.run(["bash", "-c", cmd], cwd=WORKSPACE, capture_output=True, text=True).stdout
+        out = subprocess.run(
+            ["bash", "-c", cmd],
+            check=False,
+            cwd=WORKSPACE,
+            capture_output=True,
+            text=True,
+        ).stdout
         return out.strip().replace("\n", " | ")
 
     checks = [
-        ("道具", 'for c in pdftoppm rg pip sqlite3; do command -v $c >/dev/null && printf "$c=あり " || printf "$c=なし "; done'),
+        (
+            "道具",
+            'for c in pdftoppm rg pip sqlite3; do command -v $c >/dev/null && printf "$c=あり " || printf "$c=なし "; done',
+        ),
         ("git status", "git status --short"),
         ("git log（最近3件）", 'git log --format="%an: %s" -3'),
         ("サーバーのプロセス", 'pgrep -f "[.]knowvel/server.mjs" | wc -l'),
-        ("プレビュー（localhost:3000）", "curl -s -o /dev/null -w '%{http_code}' localhost:3000/"),
+        (
+            "プレビュー（localhost:3000）",
+            "curl -s -o /dev/null -w '%{http_code}' localhost:3000/",
+        ),
     ]
     for label, cmd in checks:
         report.append(f"{label}: {sh(cmd) or '変更なし'}")
     env = read_json(HOME / ".claude" / "settings.json", {}).get("env")
-    report.append(f"Claude の設定の env: {json.dumps(env, ensure_ascii=False, separators=(',', ':'))}")
+    report.append(
+        f"Claude の設定の env: {json.dumps(env, ensure_ascii=False, separators=(',', ':'))}"
+    )
 
 
 def start_page():
     file = WORKSPACE / "START.md"
     if not file.exists():
         return
-    text = re.sub(r"\n---\n配信の版：[\s\S]*$", "\n", file.read_text())  # 前に書いた区画を除く
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    block = f"\n---\n配信の版：{VERSION}（{PHASE}・{now}）\n\n" + "\n".join(f"- {r}" for r in report) + "\n"
+    text = re.sub(
+        r"\n---\n配信の版：[\s\S]*$", "\n", file.read_text()
+    )  # 前に書いた区画を除く
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    block = (
+        f"\n---\n配信の版：{VERSION}（{now}）\n\n"
+        + "\n".join(f"- {r}" for r in report)
+        + "\n"
+    )
     file.write_text(text.rstrip("\n") + "\n" + block)
 
 
@@ -289,6 +363,6 @@ for name, fn in [
 ]:
     try:
         fn()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001  どんな失敗でも、次の処理へ進むため
         note(f"{name}: 失敗（続ける）: {error}")
-log(f"{PHASE}: 済み")
+log("済み")

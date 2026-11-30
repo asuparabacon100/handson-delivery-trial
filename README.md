@@ -5,7 +5,7 @@
 | ファイル | 届け先・扱い |
 | --- | --- |
 | `run.sh` | 入口から呼ばれる。`run.py` を呼ぶだけ（入口はこのファイル名で固定。中で呼ぶものは後から変えられる） |
-| `run.py` | 起動・接続のたびに実行する処理（`python3 run.py start` / `attach`）。標準ライブラリだけを使う |
+| `run.py` | 起動・接続のたびに実行する処理（`python3 run.py`。起動・接続のどちらも同じことをする）。標準ライブラリだけを使う |
 | `server.mjs` | 作る場所の `.knowvel/server.mjs`（プレビューのサーバー）。毎回上書きしてコミット |
 | `claude/CLAUDE.md`・`claude/settings.json` | `~/.claude/` に毎回上書き |
 | `vscode-settings.json` | `.vscode/settings.json` に毎回上書き |
