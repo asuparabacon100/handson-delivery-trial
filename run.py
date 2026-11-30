@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -72,7 +73,7 @@ def put(dest, data):
     return True
 
 
-def git(*args):
+def git_once(args):
     try:
         return subprocess.run(
             [
@@ -91,6 +92,18 @@ def git(*args):
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return subprocess.CompletedProcess(args, 1, "", str(error))
+
+
+def git(*args):
+    """学生や Claude Code が git を使っている途中（index.lock がある）なら、終わるのを待ってやり直す（1秒おきに14回まで）。
+    ロックのファイルは消さない（使っている途中のものを壊すため）。待っても空かなければ失敗を返す。"""
+    result = git_once(args)
+    for _ in range(14):
+        if result.returncode == 0 or "index.lock" not in result.stderr:
+            break
+        time.sleep(1)
+        result = git_once(args)
+    return result
 
 
 def commit(paths, message):

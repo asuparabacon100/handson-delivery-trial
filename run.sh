@@ -9,6 +9,9 @@ KNOWVEL_HOME="${KNOWVEL_HOME:-$HOME/.knowvel}"
 # ---- 足す道具（apt） -------------------------------------------------------
 # 入っていないものだけを、後ろで入れる（入れ終わるのを待たない。1分ほどかかることがある）。
 # flock -n：ほかで入れている途中なら何もしない。結果は ~/.knowvel/apt.log に残る。
+# Claude Code などが apt を使っている途中なら、終わるのを待つ（すぐに失敗しない）。
+#   update：ロック（lists/lock）を待つ設定がないため、10秒おきに2分までやり直す
+#   install：DPkg::Lock::Timeout で2分まで待つ
 APT_PACKAGES="sqlite3"
 
 missing=""
@@ -17,8 +20,16 @@ for p in $APT_PACKAGES; do
 done
 if [ -n "$missing" ]; then
   mkdir -p "$KNOWVEL_HOME"
-  setsid -f flock -n "$KNOWVEL_HOME/apt.lock" bash -c \
-    "sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $missing && echo '[knowvel] apt 完了:$missing'" \
+  # shellcheck disable=SC2016,SC2086  # 中の $ は bash -c の側で展開する・$missing は分けて渡す
+  setsid -f flock -n "$KNOWVEL_HOME/apt.lock" bash -c '
+    updated=""
+    for _ in {1..12}; do
+      sudo apt-get update -qq && { updated=1; break; }
+      sleep 10
+    done
+    [ -n "$updated" ] &&
+      sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq --no-install-recommends "$@" &&
+      echo "[knowvel] apt 完了: $*"' _ $missing \
     </dev/null >>"$KNOWVEL_HOME/apt.log" 2>&1
   echo "[knowvel] 道具: 後ろで入れ始めた（${missing# }）"
 fi
