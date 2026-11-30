@@ -40,7 +40,11 @@ report = []
 
 
 def log(msg):
-    print(f"[knowvel {VERSION}] {msg}", flush=True)
+    # 表示先が閉じられていても（ターミナルを閉じたなど）、処理は続ける
+    try:
+        print(f"[knowvel {VERSION}] {msg}", flush=True)
+    except OSError:
+        pass
 
 
 def note(msg):
