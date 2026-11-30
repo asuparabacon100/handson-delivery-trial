@@ -12,8 +12,12 @@
     ・Knowvel が配った版（starter.json の history か、今の版）と中身が同じなら、今の版に替える
     ・学生が変えていたら触らない
     ・starter.json の resetId が、まだこのリポジトリで済んでいない値なら、1回だけ強制的に今の版にする
-      （先に今の中身をコミットして残す。済んだことは .knowvel/state.json に書いてコミットする）
-    ・替えたら、そのファイルだけを自動でコミットする
+      （先に今の中身をコミットして残す。済んだ resetId は .knowvel/state.json に一覧で書いてコミットする）
+      対象のファイルをすべて今の版にできたときだけ、済んだと記録する（できなければ、次の起動でもう一度試す）
+    ・次のファイルは、通常の更新でも初期化でも触らない（保留する）
+      作業ツリーと違う版がステージされている（git add した）もの … 替えるとステージした版が消えるため
+      ふつうのファイルではないもの（フォルダーなど） … 中身を消さないため
+    ・今の版になっているファイルは、毎回コミットを試す（前にコミットに失敗した分も、ここで残る）
   それ以外（学生が作ったファイル、美術館の資料など）には触らない。
 
   python3 run.py … 起動のたび・接続のたびに、同じことをする
@@ -23,7 +27,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -59,15 +62,16 @@ def is_plain_file(path):
 
 
 def put(dest, data):
-    """中身が違うときだけ書く（同じなら触らない。--watch の再起動や、ファイルの変更の通知を無駄に起こさない）。書いたら True"""
+    """中身が違うときだけ書く（同じなら触らない。--watch の再起動や、ファイルの変更の通知を無駄に起こさない）。書いたら True。
+    リンクは外して置き直す（リンク先は消さない）。フォルダーがあるときは消さずにエラーにする（中身を消さないため）。"""
     if isinstance(data, str):
         data = data.encode()
     if is_plain_file(dest) and dest.read_bytes() == data:
         return False
-    if dest.is_symlink() or dest.is_file():
+    if dest.is_symlink():
         dest.unlink()
-    elif dest.exists():
-        shutil.rmtree(dest)
+    elif dest.exists() and not dest.is_file():
+        raise IsADirectoryError(f"{dest} がファイルではないため、書かない")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
     return True
@@ -82,6 +86,9 @@ def git_once(args):
                 "user.name=Knowvel",
                 "-c",
                 "user.email=knowvel@example.invalid",
+                # 学生が Codespaces でコミットへの署名をオンにしていても、Knowvel のコミットは署名しない（署名に失敗しないように）
+                "-c",
+                "commit.gpgsign=false",
                 *args,
             ],
             check=False,
@@ -95,20 +102,33 @@ def git_once(args):
 
 
 def git(*args):
-    """学生や Claude Code が git を使っている途中（index.lock がある）なら、終わるのを待ってやり直す（1秒おきに14回まで）。
+    """学生や Claude Code が git を使っている途中（index.lock・HEAD.lock などがある）なら、終わるのを待ってやり直す（1秒おきに14回まで）。
     ロックのファイルは消さない（使っている途中のものを壊すため）。待っても空かなければ失敗を返す。"""
     result = git_once(args)
     for _ in range(14):
-        if result.returncode == 0 or "index.lock" not in result.stderr:
+        if result.returncode == 0 or ".lock': File exists" not in result.stderr:
             break
         time.sleep(1)
         result = git_once(args)
     return result
 
 
+def staged(rel):
+    """そのファイルに、作業ツリーと違う版がステージされているか（替えたりコミットしたりすると、ステージした版が消える）。
+    ステージした版が作業ツリーと同じなら、作業ツリーの中身をコミットしても何も失われないので、False にする
+    （Knowvel の git add の後でコミットだけ失敗した場合も、次の回にそのままコミットできる）。
+    確かめられないときは、ステージしている扱いにする（触らないほうが安全）。"""
+    if not (WORKSPACE / ".git").exists():
+        return False
+    differs_from_head = git("diff", "--cached", "--quiet", "--", rel).returncode != 0
+    differs_from_tree = git("diff", "--quiet", "--", rel).returncode != 0
+    return differs_from_head and differs_from_tree
+
+
 def commit(paths, message):
     """指定したファイルだけをコミットする（学生がほかにステージしているものは含めない）。
-    コミットするものが無い（すでにコミット済みの中身と同じ）ときは、残せているので成功とみなす。"""
+    コミットするものが無い（すでにコミット済みの中身と同じ）ときは、残せているので成功とみなす。
+    呼ぶ側で staged() を確かめてから呼ぶ（パスを指定したコミットは、ステージした版ではなく作業ツリーの中身を記録するため）。"""
     if not (WORKSPACE / ".git").exists():
         return False
     status = git("status", "--porcelain", "--", *paths)
@@ -127,8 +147,15 @@ def server():
     入口が --watch で起動しているので、書き換えると自動で起動し直す。git で管理されているので、替えたらコミットする。"""
     rel = ".knowvel/server.mjs"
     changed = put(WORKSPACE / rel, (HERE / "server.mjs").read_bytes())
-    if changed and not commit([rel], "プレビューのサーバーを更新"):
-        log("サーバー: 自動のコミットに失敗した（ファイルは替えた）")
+    # 替えたときだけでなく毎回試す（前にコミットに失敗した分も残す）。作業ツリーと違う版がステージされていたら、ステージした版を消さないようコミットしない
+    if staged(rel):
+        log(
+            "サーバー: 作業ツリーと違う版がステージされているため、コミットは保留する（ファイルは替えた）"
+        )
+    elif not commit([rel], "プレビューのサーバーを更新"):
+        log(
+            "サーバー: 自動のコミットに失敗した（ファイルは替えた。次の起動でもう一度試す）"
+        )
     log(f"サーバー: {'更新した' if changed else '変更なし'}")
 
 
@@ -173,34 +200,61 @@ def git_exclude():
 # ---- 作る場所の初期ファイル ------------------------------------------------
 
 
+def resets_done(state):
+    """済んだ resetId の一覧。前の形（resetDone に最後の1つだけ）も読む"""
+    done = state.get("resetsDone")
+    done = [x for x in done if isinstance(x, str)] if isinstance(done, list) else []
+    old = state.get("resetDone")
+    if isinstance(old, str) and old and old not in done:
+        done.insert(0, old)
+    return done
+
+
 def starters():
     conf = read_json(HERE / "starter.json", {})
     state_rel = ".knowvel/state.json"
     state = read_json(WORKSPACE / state_rel, {})
+    if not isinstance(state, dict):
+        state = {}
+    done = resets_done(state)
     reset_id = (
         conf.get("resetId")
         if isinstance(conf.get("resetId"), str) and conf.get("resetId")
         else None
     )
-    resetting = reset_id is not None and state.get("resetDone") != reset_id
+    # 済んだ一覧にない resetId なら初期化する（配信を前の版に戻しても、済んだ初期化は繰り返さない）
+    resetting = reset_id is not None and reset_id not in done
     src_root = HERE / "starter"
     files = (
         sorted(str(f.relative_to(src_root)) for f in src_root.rglob("*") if f.is_file())
         if src_root.exists()
         else []
     )
-    changed = []
-    kept = []
+    changed = []  # 替えたもの
+    kept = []  # 学生が変えているため、替えないもの
+    held = []  # 触らずに保留したもの（初期化のときに1つでもあれば、済んだと記録しない）
+    current = []  # 今の版になっていて、コミットしてよいもの
 
     for rel in files:
         dest = WORKSPACE / rel
         new = (src_root / rel).read_bytes()
         # Knowvel が配った版の sha256
         known = set(conf.get("history", {}).get(rel, [])) | {sha256(new)}
+        # ふつうのファイルではないもの（フォルダー、リンク）は、中身を消さないよう触らない
+        if (dest.exists() or dest.is_symlink()) and not is_plain_file(dest):
+            held.append(f"{rel}（ファイルではない）")
+            continue
         # 今の中身（無ければ None）
-        now = sha256(dest.read_bytes()) if is_plain_file(dest) else None
+        now = sha256(dest.read_bytes()) if dest.exists() else None
         if now == sha256(new):
-            continue  # すでに今の版
+            # すでに今の版。前にコミットに失敗していれば、ここで残す（作業ツリーと違う版がステージされていれば、ステージした版を消さないよう残さない）
+            if not staged(rel):
+                current.append(rel)
+            continue
+        # 作業ツリーと違う版がステージされていれば触らない（替えてコミットすると、ステージした版が消えるため）
+        if staged(rel):
+            held.append(f"{rel}（作業ツリーと違う版がステージされている）")
+            continue
         if resetting:
             # 1回だけの強制的な初期化。今の中身が Knowvel の版でなければ、先にコミットして残す（残せなければ替えない）
             if (
@@ -208,35 +262,48 @@ def starters():
                 and now not in known
                 and not commit([rel], f"初期化の前の状態を残す（{rel}）")
             ):
-                log(f"初期ファイル: {rel} の今の中身を残せなかったため、初期化しない")
+                held.append(f"{rel}（今の中身を残せなかった）")
                 continue
             put(dest, new)
             changed.append(rel)
+            current.append(rel)
         elif now is None:
             pass  # ファイルが無い（学生が消した）ときは、初期化のとき以外は置き直さない
         elif now in known:
             put(dest, new)
             changed.append(rel)
+            current.append(rel)
         else:
             kept.append(rel)  # 学生が変えている
 
-    paths = list(changed)
-    if resetting:
+    # 初期化は、対象をすべて今の版にできたときだけ、済んだと記録する（保留があれば、次の起動でもう一度試す）
+    recorded = resetting and not held
+    if recorded:
+        new_state = {k: v for k, v in state.items() if k != "resetDone"}
+        new_state["resetsDone"] = [*done, reset_id]
         put(
             WORKSPACE / state_rel,
-            json.dumps({**state, "resetDone": reset_id}, indent=2, ensure_ascii=False)
-            + "\n",
+            json.dumps(new_state, indent=2, ensure_ascii=False) + "\n",
         )
+    # 記録は、記録したときだけでなく毎回コミットを試す（前にコミットに失敗した分も残す）
+    paths = list(current)
+    if is_plain_file(WORKSPACE / state_rel) and not staged(state_rel):
         paths.append(state_rel)
     if paths and not commit(
-        paths, "初期状態を更新" + (f"（初期化：{reset_id}）" if resetting else "")
+        paths, "初期状態を更新" + (f"（初期化：{reset_id}）" if recorded else "")
     ):
-        log("初期ファイル: 自動のコミットに失敗した（ファイルは替えた）")
+        log("初期ファイル: 自動のコミットに失敗した（次の起動でもう一度試す）")
     log(
         "初期ファイル: "
-        + (f"初期化（{reset_id}）・" if resetting else "")
+        + (f"初期化（{reset_id}）・" if recorded else "")
         + f"替えた {','.join(changed) or 'なし'}"
         + (f" / 学生が変えているため替えない {','.join(kept)}" if kept else "")
+        + (f" / 保留 {','.join(held)}" if held else "")
+        + (
+            f" / 初期化（{reset_id}）は保留があるため、次の起動でもう一度試す"
+            if resetting and held
+            else ""
+        )
     )
 
 
