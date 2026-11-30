@@ -189,12 +189,10 @@ def starters():
     for rel in files:
         dest = WORKSPACE / rel
         new = (src_root / rel).read_bytes()
-        known = set(conf.get("history", {}).get(rel, [])) | {
-            sha256(new)
-        }  # Knowvel が配った版の sha256
-        now = (
-            sha256(dest.read_bytes()) if is_plain_file(dest) else None
-        )  # 今の中身（無ければ None）
+        # Knowvel が配った版の sha256
+        known = set(conf.get("history", {}).get(rel, [])) | {sha256(new)}
+        # 今の中身（無ければ None）
+        now = sha256(dest.read_bytes()) if is_plain_file(dest) else None
         if now == sha256(new):
             continue  # すでに今の版
         if resetting:
@@ -275,9 +273,8 @@ def start_page():
     file = WORKSPACE / "START.md"
     if not file.exists():
         return
-    text = re.sub(
-        r"\n---\n配信の版：[\s\S]*$", "\n", file.read_text()
-    )  # 前に書いた区画を除く
+    # 前に書いた区画を除く
+    text = re.sub(r"\n---\n配信の版：[\s\S]*$", "\n", file.read_text())
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     block = (
         f"\n---\n配信の版：{VERSION}（{now}）\n\n"
