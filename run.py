@@ -25,14 +25,12 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 WORKSPACE = Path(os.environ.get("KNOWVEL_WORKSPACE", os.getcwd()))
 VERSION = (HERE / "VERSION").read_text().strip()
-report = []
 
 
 def log(msg):
@@ -41,11 +39,6 @@ def log(msg):
         print(f"[knowvel {VERSION}] {msg}", flush=True)
     except OSError:
         pass
-
-
-def note(msg):
-    report.append(msg)
-    log(msg)
 
 
 def sha256(data):
@@ -122,7 +115,7 @@ def server():
     rel = ".knowvel/server.mjs"
     changed = put(WORKSPACE / rel, (HERE / "server.mjs").read_bytes())
     if changed and not commit([rel], "プレビューのサーバーを更新"):
-        note("サーバー: 自動のコミットに失敗した（ファイルは替えた）")
+        log("サーバー: 自動のコミットに失敗した（ファイルは替えた）")
     log(f"サーバー: {'更新した' if changed else '変更なし'}")
 
 
@@ -202,7 +195,7 @@ def starters():
                 and now not in known
                 and not commit([rel], f"初期化の前の状態を残す（{rel}）")
             ):
-                note(f"初期ファイル: {rel} の今の中身を残せなかったため、初期化しない")
+                log(f"初期ファイル: {rel} の今の中身を残せなかったため、初期化しない")
                 continue
             put(dest, new)
             changed.append(rel)
@@ -225,63 +218,13 @@ def starters():
     if paths and not commit(
         paths, "初期状態を更新" + (f"（初期化：{reset_id}）" if resetting else "")
     ):
-        note("初期ファイル: 自動のコミットに失敗した（ファイルは替えた）")
-    note(
+        log("初期ファイル: 自動のコミットに失敗した（ファイルは替えた）")
+    log(
         "初期ファイル: "
         + (f"初期化（{reset_id}）・" if resetting else "")
         + f"替えた {','.join(changed) or 'なし'}"
         + (f" / 学生が変えているため替えない {','.join(kept)}" if kept else "")
     )
-
-
-# ---- START.md（試験用の確認結果つき。本番では版だけにする） -----------------
-
-
-def diagnostics():
-    def sh(cmd):
-        out = subprocess.run(
-            ["bash", "-c", cmd],
-            check=False,
-            cwd=WORKSPACE,
-            capture_output=True,
-            text=True,
-        ).stdout
-        return out.strip().replace("\n", " | ")
-
-    checks = [
-        (
-            "道具",
-            'for c in pdftoppm rg pip sqlite3; do command -v $c >/dev/null && printf "$c=あり " || printf "$c=なし "; done',
-        ),
-        ("git status", "git status --short"),
-        ("git log（最近3件）", 'git log --format="%an: %s" -3'),
-        ("サーバーのプロセス", 'pgrep -f "[.]knowvel/server.mjs" | wc -l'),
-        (
-            "プレビュー（localhost:3000）",
-            "curl -s -o /dev/null -w '%{http_code}' localhost:3000/",
-        ),
-    ]
-    for label, cmd in checks:
-        report.append(f"{label}: {sh(cmd) or '変更なし'}")
-    env = read_json(HOME / ".claude" / "settings.json", {}).get("env")
-    report.append(
-        f"Claude の設定の env: {json.dumps(env, ensure_ascii=False, separators=(',', ':'))}"
-    )
-
-
-def start_page():
-    file = WORKSPACE / "START.md"
-    if not file.exists():
-        return
-    # 前に書いた区画を除く
-    text = re.sub(r"\n---\n配信の版：[\s\S]*$", "\n", file.read_text())
-    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    block = (
-        f"\n---\n配信の版：{VERSION}（{now}）\n\n"
-        + "\n".join(f"- {r}" for r in report)
-        + "\n"
-    )
-    file.write_text(text.rstrip("\n") + "\n" + block)
 
 
 # 1つの処理が失敗しても、次の処理へ進む
@@ -291,11 +234,9 @@ for name, fn in [
     ("VS Code", vscode),
     ("git の除外", git_exclude),
     ("初期ファイル", starters),
-    ("確認", diagnostics),
-    ("START.md", start_page),
 ]:
     try:
         fn()
     except Exception as error:  # noqa: BLE001  どんな失敗でも、次の処理へ進むため
-        note(f"{name}: 失敗（続ける）: {error}")
+        log(f"{name}: 失敗（続ける）: {error}")
 log("済み")
