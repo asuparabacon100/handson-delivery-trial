@@ -1,4 +1,4 @@
-// v11: 配信の試験（サーバーの更新が届くか）
+// v12: 配信の試験（処理を bash の run.sh にした）
 // プレビュー用のサーバー（http://localhost:3000/）。Knowvel が配る版。ファイルが変わると、開いているページを再読み込みする。
 // /api/<名前> は、作る場所の api/<名前>.mjs の default export（(request, response) => {...}）で応える。
 import { readdir, readFile, stat } from 'node:fs/promises';
